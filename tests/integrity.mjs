@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { sql, suffix } from './mysql.mjs';
 
 const metadata = (table, where) => sql('SELECT COUNT(*) FROM information_schema.' + table + ' WHERE TABLE_SCHEMA=DATABASE() AND ' + where);
-assert.equal(metadata('tables', "table_type='BASE TABLE'"), '9');
-assert.equal(metadata('table_constraints', "constraint_type='FOREIGN KEY'"), '7');
+assert.equal(metadata('tables', "table_type='BASE TABLE'"), '11');
+assert.equal(metadata('table_constraints', "constraint_type='FOREIGN KEY'"), '12');
 assert.equal(metadata('columns', "table_name='im_group_member' AND column_name='created_time' AND datetime_precision=3"), '1');
 for (const [table, index, columns] of [
   ['im_group_member', 'idx_group_version', 'group_id,version'],
@@ -48,4 +48,4 @@ for (const [label, errno, statement] of checks) {
   );
 }
 assert.equal(sql(`SELECT COUNT(*) FROM im_user WHERE user_name IN ('c1${suffix}','c2${suffix}')`), '0');
-console.log('PASS 九表、七个外键、毫秒精度、增量索引、系统通知；' + checks.map((item) => item[0]).join('、') + '和事务回滚');
+console.log('PASS 原九表及两张投递表、十二个外键、毫秒精度、增量索引、系统通知；' + checks.map((item) => item[0]).join('、') + '和事务回滚');

@@ -406,14 +406,10 @@ export default {
 				})
 				return;
 			}
-			// 删除旧消息
-			await chatStore.deleteMessage(this.conversation.key, message);
-			// 重新推送
+			// 同一次重发保持原本地标识与记录，继续走原发送队列。
 			const sendMessage = JSON.parse(JSON.stringify(message));
-			sendMessage.localId = this.$nextSnowflakeId();
 			const localMessage = this.buildLocalMessage(sendMessage);
-			await this.insertMessage(localMessage);
-			// 发送
+			await chatStore.updateMessage(this.conversation.key, localMessage);
 			await this.processSendMessage(this.conversation, sendMessage, localMessage);
 		},
 		onShowMessageMenu(e, message, menuItems) {

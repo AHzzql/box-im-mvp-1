@@ -14,6 +14,8 @@ import com.bx.imcommon.model.IMPrivateMessage;
 import com.bx.imcommon.model.IMUserInfo;
 import com.bx.implatform.annotation.RedisLock;
 import com.bx.implatform.contant.RedisKey;
+import com.bx.implatform.delivery.CommitActions;
+import com.bx.implatform.delivery.MessageOutbox;
 import com.bx.implatform.dto.FriendDndDTO;
 import com.bx.implatform.dto.FriendTopDTO;
 import com.bx.implatform.entity.Friend;
@@ -56,6 +58,7 @@ public class FriendServiceImpl extends ServiceImpl<FriendMapper, Friend> impleme
 
     private final UserMapper userMapper;
     private final IMClient imClient;
+    private final MessageOutbox outbox;
     private final RedisTemplate<String, Object> redisTemplate;
     @Lazy
     @Autowired
@@ -171,7 +174,7 @@ public class FriendServiceImpl extends ServiceImpl<FriendMapper, Friend> impleme
         sendMessage.setData(msgInfo);
         sendMessage.setSendResult(false);
         sendMessage.setSendToSelf(false);
-        imClient.sendPrivateMessage(sendMessage);
+        CommitActions.afterCommit(() -> imClient.sendPrivateMessage(sendMessage));
     }
 
     @Cacheable(key = "#userId1+':'+#userId2")
@@ -338,7 +341,7 @@ public class FriendServiceImpl extends ServiceImpl<FriendMapper, Friend> impleme
         sendMessage.setData(msgInfo);
         sendMessage.setSendToSelf(false);
         sendMessage.setSendResult(false);
-        imClient.sendPrivateMessage(sendMessage);
+        CommitActions.afterCommit(() -> imClient.sendPrivateMessage(sendMessage));
     }
 
     void sendDelFriendMessage(Long userId, Long friendId) {
@@ -354,7 +357,7 @@ public class FriendServiceImpl extends ServiceImpl<FriendMapper, Friend> impleme
         sendMessage.setData(msgInfo);
         sendMessage.setSendToSelf(false);
         sendMessage.setSendResult(false);
-        imClient.sendPrivateMessage(sendMessage);
+        CommitActions.afterCommit(() -> imClient.sendPrivateMessage(sendMessage));
     }
 
     void sendAddTipMessage(Long userId, Long friendId) {
@@ -375,10 +378,11 @@ public class FriendServiceImpl extends ServiceImpl<FriendMapper, Friend> impleme
         sendMessage.setRecvId(friendId);
         sendMessage.setSendToSelf(false);
         sendMessage.setData(messageInfo);
-        imClient.sendPrivateMessage(sendMessage);
-        // 推给自己
-        sendMessage.setRecvId(session.getUserId());
-        imClient.sendPrivateMessage(sendMessage);
+        // 给自己和对方的两个收件地址分别保留，不能异步复用可变对象。
+        IMPrivateMessage<PrivateMessageVO> self = new IMPrivateMessage<>();
+        BeanUtils.copyProperties(sendMessage, self);
+        self.setRecvId(session.getUserId());
+        outbox.enqueue(message, List.of(sendMessage, self));
     }
 
     void sendDelTipMessage(Long friendId) {
@@ -399,7 +403,7 @@ public class FriendServiceImpl extends ServiceImpl<FriendMapper, Friend> impleme
         sendMessage.setSender(new IMUserInfo(friendId, IMTerminalType.UNKNOW.code()));
         sendMessage.setRecvId(friendId);
         sendMessage.setData(messageInfo);
-        imClient.sendPrivateMessage(sendMessage);
+        outbox.enqueue(message, sendMessage);
     }
 
     void sendSyncDndMessage(Long friendId, Boolean isDnd) {
@@ -415,7 +419,7 @@ public class FriendServiceImpl extends ServiceImpl<FriendMapper, Friend> impleme
         sendMessage.setSender(new IMUserInfo(session.getUserId(), session.getTerminal()));
         sendMessage.setData(msgInfo);
         sendMessage.setSendToSelf(true);
-        imClient.sendPrivateMessage(sendMessage);
+        CommitActions.afterCommit(() -> imClient.sendPrivateMessage(sendMessage));
     }
 
     void sendSyncTopMessage(Long friendId, Boolean isTop) {
@@ -431,7 +435,7 @@ public class FriendServiceImpl extends ServiceImpl<FriendMapper, Friend> impleme
         sendMessage.setSender(new IMUserInfo(session.getUserId(), session.getTerminal()));
         sendMessage.setData(msgInfo);
         sendMessage.setSendToSelf(true);
-        imClient.sendPrivateMessage(sendMessage);
+        CommitActions.afterCommit(() -> imClient.sendPrivateMessage(sendMessage));
     }
 
 }

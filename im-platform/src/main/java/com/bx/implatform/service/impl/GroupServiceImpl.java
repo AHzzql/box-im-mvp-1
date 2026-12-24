@@ -12,6 +12,8 @@ import com.bx.imcommon.model.IMUserInfo;
 import com.bx.implatform.annotation.RedisLock;
 import com.bx.implatform.contant.Constant;
 import com.bx.implatform.contant.RedisKey;
+import com.bx.implatform.delivery.CommitActions;
+import com.bx.implatform.delivery.MessageOutbox;
 import com.bx.implatform.dto.GroupDndDTO;
 import com.bx.implatform.dto.GroupInviteDTO;
 import com.bx.implatform.dto.GroupMemberRemoveDTO;
@@ -54,6 +56,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     private final GroupMemberService groupMemberService;
     private final FriendService friendsService;
     private final IMClient imClient;
+    private final MessageOutbox outbox;
     private final RedisTemplate<String, Object> redisTemplate;
     @Lazy
     @Autowired
@@ -181,12 +184,13 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         groupMemberService.removeByGroupId(groupId);
         // 清理已读缓存
         String key = StrUtil.join(":", RedisKey.IM_GROUP_READED_POSITION, groupId);
-        redisTemplate.delete(key);
+        CommitActions.afterCommit(() -> redisTemplate.delete(key));
         // 推送同步消息
         this.sendDelGroupMessage(groupId, userIds);
         log.info("删除群聊，群聊id:{},群聊名称:{}", group.getId(), group.getName());
     }
 
+    @Transactional(rollbackFor = Exception.class)
     @Override
     public void quitGroup(Long groupId) {
         Long userId = SessionContext.getSession().getUserId();
@@ -205,6 +209,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         log.info("退出群聊，群聊id:{},群聊名称:{},用户id:{}", group.getId(), group.getName(), userId);
     }
 
+    @Transactional(rollbackFor = Exception.class)
     @Override
     public void removeGroupMembers(GroupMemberRemoveDTO dto) {
         UserSession session = SessionContext.getSession();
@@ -295,6 +300,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     }
 
     @RedisLock(prefixKey = RedisKey.IM_LOCK_GROUP_ENTER, key = "#dto.getGroupId()")
+    @Transactional(rollbackFor = Exception.class)
     @Override
     public void invite(GroupInviteDTO dto) {
         UserSession session = SessionContext.getSession();
@@ -341,7 +347,9 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
             sendAddGroupMessage(groupVo, List.of(m.getUserId()), false);
         }
         // 推送进入群聊消息
-        List<Long> userIds = groupMemberService.findUserIdsByGroupId(dto.getGroupId());
+        // 缓存失效在提交后生效，事务内按原成员及本次实际新增成员构造接收者快照。
+        List<Long> userIds = new ArrayList<>(activeIds);
+        userIds.addAll(friendIds);
         String memberNames = groupMembers.stream().map(GroupMember::getShowNickName).collect(Collectors.joining(","));
         String content = String.format(" %s 邀请 %s 加入了群聊", session.getNickName(), memberNames);
         this.sendTipMessage(dto.getGroupId(), userIds, content);
@@ -410,7 +418,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         sendMessage.setData(msgInfo);
         sendMessage.setSendResult(false);
         sendMessage.setSendToSelf(false);
-        imClient.sendGroupMessage(sendMessage);
+        outbox.enqueue(message, sendMessage);
     }
 
     private GroupVO convert(Group group, GroupMember member) {
@@ -448,7 +456,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         sendMessage.setData(msgInfo);
         sendMessage.setSendResult(false);
         sendMessage.setSendToSelf(sendToSelf);
-        imClient.sendGroupMessage(sendMessage);
+        CommitActions.afterCommit(() -> imClient.sendGroupMessage(sendMessage));
     }
 
     private void sendDelGroupMessage(Long groupId, List<Long> recvIds) {
@@ -464,7 +472,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         sendMessage.setData(msgInfo);
         sendMessage.setSendResult(false);
         sendMessage.setSendToSelf(false);
-        imClient.sendGroupMessage(sendMessage);
+        CommitActions.afterCommit(() -> imClient.sendGroupMessage(sendMessage));
     }
 
     private void sendSyncDndMessage(Long groupId, Boolean isDnd) {
@@ -479,7 +487,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         sendMessage.setSender(new IMUserInfo(session.getUserId(), session.getTerminal()));
         sendMessage.setData(msgInfo);
         sendMessage.setSendResult(false);
-        imClient.sendGroupMessage(sendMessage);
+        CommitActions.afterCommit(() -> imClient.sendGroupMessage(sendMessage));
     }
 
     private void sendSyncTopMessage(Long groupId, Boolean isTop) {
@@ -494,6 +502,6 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         sendMessage.setSender(new IMUserInfo(session.getUserId(), session.getTerminal()));
         sendMessage.setData(msgInfo);
         sendMessage.setSendResult(false);
-        imClient.sendGroupMessage(sendMessage);
+        CommitActions.afterCommit(() -> imClient.sendGroupMessage(sendMessage));
     }
 }

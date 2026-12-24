@@ -10,6 +10,7 @@ if(ENV=="DEV"){
 	// H5 走本地代理解决跨域问题
 	// #ifdef H5
 	UNI_APP.BASE_URL = "/api";
+	UNI_APP.WS_URL = import.meta.env.VITE_APP_WS_URL || UNI_APP.WS_URL;
 	UNI_APP.EMO_URL = "/h5/static/emoji/";
 	// #endif
 }

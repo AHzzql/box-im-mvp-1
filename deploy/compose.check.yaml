@@ -1,0 +1,14 @@
+# 仅与 -f compose.yaml -p boxim-mvp-1-check 使用；不合并宿主机管理端口。
+services:
+  web:
+    image: boxim-mvp-1-check/web:local
+    ports: !override ["127.0.0.1:18085:80"]
+    build:
+      args:
+        VITE_APP_WS_URL: ws://127.0.0.1:18085/im
+  im-platform:
+    image: boxim-mvp-1-check/backend:local
+    environment:
+      STORAGE_DOMAIN: http://127.0.0.1:18085
+  im-server:
+    image: boxim-mvp-1-check/backend:local

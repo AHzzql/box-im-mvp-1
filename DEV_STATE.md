@@ -34,7 +34,7 @@ docker compose ps
 
 ## 数据库验证
 
-原版九张表保持不变。新增七条外键，约束好友双方、群主、群成员两端、私聊有向好友关系及群消息所属群。原版封禁与解封任务使用发送者 0，不为系统号伪造群成员。群内真人发送仍走原服务端成员校验。成员唯一、私聊及群聊会话内序号唯一。入群时间改为与发送时间一致的毫秒精度，不恢复旧库已舍入的时间，也不保证同一毫秒内的先后关系。
+原版九张业务表保留，另见下方两张技术表。新增七条外键，约束好友双方、群主、群成员两端、私聊有向好友关系及群消息所属群。原版封禁与解封任务使用发送者 0，不为系统号伪造群成员。群内真人发送仍走原服务端成员校验。成员唯一、私聊及群聊会话内序号唯一。入群时间改为与发送时间一致的毫秒精度，不恢复旧库已舍入的时间，也不保证同一毫秒内的先后关系。
 
 在独立 MySQL 8.0.46 上核对过带样本的建表变更前后导出（统一时间尾部零精度后内容一致），随后以全新卷重新初始化并执行回归。外键限制、反向私聊及群内重复序号、重复成员、系统提示、事务回滚均已验证。
 
@@ -63,24 +63,30 @@ docker compose ps
 
 新增索引会增加写入与存储成本；不改变原版客户端的重发标识或消息唯一性。此样本中，额外测试的会话加主键、发送者加主键索引未稳定降低主要补拉查询的扫描量，未上线。没有强制指定执行计划、拆分查询、修改游标或缩小补拉范围。
 
+## 发送事务与可恢复投递（从 9e5ae3a2 分阶段实施）
+
+- [05-message-delivery.sql](db/05-message-delivery.sql) 增加 `im_send_request` 与 `im_message_outbox`，共 11 表、12 外键。仅对启用后新提交的请求去重。旧消息没有过滤前原文，不猜测摘要、不回放旧库。**非空库先停写、备份并核对两张表不存在，再执行一次 05，核对表及外键后才能启用新后端**。当前 18084 环境尚未升级，请勿直接将新镜像连到旧库。
+- 同一发送者和 `localId` 在私群间唯一。先鉴权，按目标、类型、原文或附件、群提醒及回执计算摘要。在唯一索引处占位并当前读；同请求返回原记录的当前状态，冲突返回业务码 409；绑定前不得提交。两端手动重发文本沿用原标识和本地记录，仍走原请求队列。附件接口同样幂等，不新增文件重传交互。
+- 保留原分表、会话锁、Redis 自增及原库回查；消息保存锁延迟至外层事务完成再释放。Redis 序号在数据库回滚时可能有间隔。双向好友、建群、邀请、撤回、群提示同事务写入推送快照。通讯录状态通知提交后调用原客户端，不当作持久聊天。末条缓存提交后更新，非持久通知与缓存不等同于可靠队列。
+- 提交后唤醒独立投递任务，定时扫描补漏，`SKIP LOCKED` 短事务只领取会话队首。60 秒租约，尝试编号防止陈旧回写；失败后 1/5/15/30/60 秒退避；仍失败或多次租约过期则 `DEAD` 阻塞本会话，需核查原因、下游是否接收后再有条件重投。其他会话可继续。第一阶段沿用原 IMClient 的 Redis 分流，`PUBLISHED` 表示原客户端已处理（包括离线），不等于送达。禁止删除未完成事件或在新旧版本同时写入。
+- 只在 `boxim-mvp-1-check` 独立卷和 18085 检查。原 Redis 通道实测：私群各 12 次相同请求并发各 1 条消息、1 个事件；跨入口同键一胜一拒，双方各会话 16 条并发按主键与序号同序。三表显式回滚、撤回不回退、两个真实浏览器页面、图片文件、私群各 10,012 条离线样本通过。68 条发件箱样本的领取查询执行计划使用 idx_outbox_due、idx_outbox_head，仍有排序，不代表大队列性能。未做服务故障注入。
+
 ## 复查方式
 
-Node.js 24，完整 Git 历史，已安装 Chrome，Node 可解析 Playwright（本机通过 `NODE_PATH` 指向已安装依赖）。前两项不需要容器。三个数据库脚本仅要求检查库，可与 18084 同时运行，不映射宿主机端口。最后的浏览器双端检查需要释放 18084 等端口，只在独立检查项目中写样本。
+Node.js 24，完整 Git 历史，已安装 Chrome，Node 可解析 Playwright（本机通过 `NODE_PATH` 指向已安装依赖）。前两项不需要容器。三个数据库脚本仅要求检查库，可与 18084 同时运行，不映射宿主机端口。检查栈有独立镜像及卷，只绑定 18085，不停 18084。
 
 ```powershell
 node tests/core-baseline.mjs
 node tests/mobile-sqlite.mjs
-docker compose -f compose.yaml -p boxim-mvp-1-check up -d --no-build --wait --wait-timeout 180 mysql
+function ck { docker compose -f compose.yaml -f deploy/compose.check.yaml -p boxim-mvp-1-check @args }
+ck build web im-platform
+ck up -d --no-build --wait --wait-timeout 180
 node tests/integrity.mjs --fixtures
 node tests/directory-plan.mjs --fixtures
 node tests/message-plan.mjs --fixtures
-docker compose -f compose.yaml -p boxim-mvp-1-check down
-
-docker compose -p boxim-mvp-1 stop
-docker compose -p boxim-mvp-1-check up -d --no-build --wait --wait-timeout 180
-node tests/dual.mjs --fixtures --large
-docker compose -p boxim-mvp-1-check down
-docker compose -p boxim-mvp-1 up -d --no-build --wait --wait-timeout 180
+node tests/send.mjs --fixtures --isolated
+node tests/dual.mjs --fixtures --isolated --large
+ck down
 ```
 
 `--reference` 用于对照未修正群主版本的原版，不是现版的通过条件。大样本由测试会话批量入库，低频会话通过真实发送链路写入；不可把测试卷作为演示数据卷。
@@ -88,5 +94,5 @@ docker compose -p boxim-mvp-1 up -d --no-build --wait --wait-timeout 180
 ## 尚未调整或验证
 
 - 回执、撤回、删除、置顶、免打扰、群管理等与共享状态相关的业务仍在，未宣称已完成全部裁剪。
-- 原版两端手动重发文本会生成新的 `localId`。会话序号唯一不等于同一次业务请求幂等；未更改重试协议、缓存合并、事务推送时机或附件访问模式。原版附件按存储地址读取，未做逐消息下载授权。
-- 已构建原生资源并通过 SQLite 驱动桥接检查；没有进行真机安装、弱网或服务故障注入。下一步先核对手动重发、后台恢复和去重的共同约束，再决定是否调整原版重试语义。
+- 原版附件按存储地址读取，未做逐消息下载授权。
+- 已构建原生资源并通过 SQLite 驱动桥接检查；没有进行真机安装、弱网或服务故障注入。

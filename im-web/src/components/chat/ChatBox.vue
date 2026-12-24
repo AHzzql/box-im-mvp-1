@@ -535,13 +535,10 @@ const onResendMessage = async (message: ChatMessage) => {
     ElMessage.error('该消息不支持自动重新发送，建议手动重新发送');
     return;
   }
-  // 删除旧消息
-  await chatStore.deleteMessage(props.conversation.key, message);
-  // 重新推送
+  // 同一次重发保持原本地标识与记录，继续走原发送队列。
   const sendMessage = JSON.parse(JSON.stringify(message)) as SendMessageDTO;
-  sendMessage.localId = nextSnowflakeId();
   const localMessage = buildLocalMessage(sendMessage);
-  await insertMessage(localMessage);
+  await chatStore.updateMessage(props.conversation.key, localMessage);
   await processSendMessage(props.conversation, sendMessage, localMessage);
 };
 

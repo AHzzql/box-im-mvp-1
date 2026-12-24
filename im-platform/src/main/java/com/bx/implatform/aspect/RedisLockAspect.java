@@ -19,6 +19,8 @@ import org.springframework.expression.ExpressionParser;
 import org.springframework.expression.spel.standard.SpelExpressionParser;
 import org.springframework.expression.spel.support.StandardEvaluationContext;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.lang.reflect.Method;
 import java.util.Objects;
@@ -51,11 +53,23 @@ public class RedisLockAspect {
         // 上锁
         RLock lock = redissonClient.getLock(lockKey);
         lock.lock(annotation.waitTime(),annotation.unit());
+        boolean deferred = false;
         try {
+            if (annotation.throughTransaction() && TransactionSynchronizationManager.isActualTransactionActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        lock.unlock();
+                    }
+                });
+                deferred = true;
+            }
             // 执行方法
             return joinPoint.proceed();
-        }finally {
-            lock.unlock();
+        } finally {
+            if (!deferred) {
+                lock.unlock();
+            }
         }
     }
 

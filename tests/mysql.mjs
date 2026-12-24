@@ -31,4 +31,5 @@ export const sql = (input) =>
   ).trim();
 
 export const suffix = randomUUID().replaceAll('-', '').slice(0, 9);
-export const checkEntry = () => assert.equal(docker('port', project + '-web-1', '80/tcp'), '127.0.0.1:18084');
+export const checkHost = process.argv.includes('--isolated') ? '127.0.0.1:18085' : '127.0.0.1:18084';
+export const checkEntry = () => assert.equal(docker('port', project + '-web-1', '80/tcp'), checkHost);

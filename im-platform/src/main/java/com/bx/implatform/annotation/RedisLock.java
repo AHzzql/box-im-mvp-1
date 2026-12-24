@@ -28,6 +28,9 @@ public @interface RedisLock {
      */
     int waitTime() default -1;
 
+    /** 仅消息保存使用：嵌套在外层事务时，直到提交或回滚后才释放会话锁。 */
+    boolean throughTransaction() default false;
+
     /**
      * 等待锁的时间单位，默认毫秒
      *

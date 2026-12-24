@@ -20,9 +20,6 @@ const paths = [
   'db/im-platform.sql',
   ...[
     'listener',
-    'aspect/RedisLockAspect.java',
-    'service/impl/PrivateMessageServiceImpl.java',
-    'service/impl/GroupMessageServiceImpl.java',
     'service/impl/GroupMemberServiceImpl.java',
     'service/impl/FileServiceImpl.java'
   ].map((p) => platform + p),
@@ -50,6 +47,40 @@ function same(path, first, after) {
   assert.equal(source, block(upstream(path), first, after), path + ': ' + first);
   return source;
 }
+// 只有下列事务接缝可以变化；移除接缝后逐字比较整个原版服务，而不是豁免整个文件。
+for (const kind of ['Private', 'Group']) {
+  const path = platform + 'service/impl/' + kind + 'MessageServiceImpl.java';
+  const service = read(path);
+  const send = block(service, '@Transactional(isolation = Isolation.READ_COMMITTED', '    @Transactional\n');
+  const markers = ['validMessage(dto)', 'requests.claim(', 'request.messageId()', 'proxy.saveMessage(message)',
+    'request.bind(message.getId())', 'outbox.enqueue(message, sendMessage)'];
+  let pos=-1;
+  for(const marker of markers) {
+    const next=send.indexOf(marker);
+    assert.ok(next>pos, marker);
+    pos=next;
+  }
+  assert.match(service, /@RedisLock\(prefixKey = RedisKey\.IM_LOCK_\w+_MESSAGE_SAVE, key = "#message\.\w+", throughTransaction = true\)/);
+  assert.equal(service.match(/outbox\.enqueue\(message, sendMessage\)/g).length,2);
+  const normalized=service
+    .replace(/^import com\.bx\.implatform\.delivery\.\w+;\n/gm,'')
+    .replace('import org.springframework.transaction.annotation.Isolation;\n','')
+    .replace('    private final MessageOutbox outbox;\n    private final SendRequests requests;\n','')
+    .replace('    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)\n','')
+    .replace(/        SendRequests\.Reservation request = requests.claim\(session.getUserId\(\), dto\);\n        if \(request.messageId\(\) != null\) {\n            return [^\n]+;\n        }\n/,'')
+    .replace('        dto.setReceipt(Boolean.TRUE.equals(dto.getReceipt()));\n','')
+    .replace('        request.bind(message.getId());\n','')
+    .replaceAll('outbox.enqueue(message, sendMessage);','imClient.send'+kind+'Message(sendMessage);')
+    .replace('            updateWrapper.eq(PrivateMessage::getStatus, MessageStatus.PENDING.code());\n','')
+    .replace(', throughTransaction = true)',')')
+    .replace('        if (!save(message)) {\n            throw new IllegalStateException("消息保存失败");\n        }\n        // 提交后、会话锁释放前更新末条缓存','        save(message);\n        // 记录消息最大id')
+    .replace('CommitActions.afterCommit(() -> redisTemplate.opsForValue().set(\n                key, message.getId(), Constant.MAX_OFFLINE_MESSAGE_DAYS, TimeUnit.DAYS));','redisTemplate.opsForValue().set(key, message.getId(), Constant.MAX_OFFLINE_MESSAGE_DAYS, TimeUnit.DAYS);');
+  assert.equal(normalized,upstream(path),path);
+}
+const lockPath = platform + 'aspect/RedisLockAspect.java';
+same(lockPath,'@Order(0)','        lock.lock(annotation.waitTime(),annotation.unit());');
+assert.equal(read(lockPath).split('private String parseKey')[1],upstream(lockPath).split('private String parseKey')[1]);
+assert.match(read(lockPath),/lock\.lock\(annotation.waitTime\(\),annotation.unit\(\)\);[\s\S]*throughTransaction\(\)[\s\S]*afterCompletion\(int status\) \{\s+lock.unlock\(\);[\s\S]*return joinPoint.proceed\(\);[\s\S]*if \(!deferred\) \{\s+lock.unlock\(\);/);
 const chat = web + 'components/chat/ChatBox.vue';
 const box = app + 'pages/chat/chat-box.vue';
 const home = web + 'views/HomeView.vue';
@@ -85,6 +116,23 @@ for (const phone of [false, true]) {
   }
   assert.deepEqual(await Promise.all(batch), [1, 2, 3]);
 
+  // 执行原组件的重发入口，不能删掉重建、换标识或绕开排队入口。
+  const conversation = {key:'P:2'};
+  const retried=[];
+  const localUpdates=[];
+  const retryState={
+    props:{conversation},conversation,
+    MESSAGE_TYPE:{TEXT:0},$enums:{MESSAGE_TYPE:{TEXT:0}},
+    chatStore:{updateMessage:(key,m)=>localUpdates.push([key,m.localId])},
+    buildLocalMessage:(m)=>({...m,status:-1}),
+    processSendMessage:(conv,m)=>retried.push([conv.key,m.localId,m.content])
+  };
+  const retry=phone
+    ? runInNewContext('Object.assign(this,{'+block(read(box),'async onResendMessage(message) {','onShowMessageMenu(')+'});m=>this.onResendMessage(m)',retryState)
+    : runInNewContext(stripTypeScriptTypes(block(read(chat),'const onResendMessage =','const onCopyMessage ='))+'\nonResendMessage',retryState);
+  await retry({type:0,localId:'retry-1',content:'同一条'});
+  assert.deepEqual(localUpdates,[['P:2','retry-1']]);
+  assert.deepEqual(retried,[['P:2','retry-1','同一条']]);
   // 两端原组件的推送回调：补拉时分开缓冲，空闲时即时分发。
   let receive;
   const direct = [];

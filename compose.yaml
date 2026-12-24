@@ -21,6 +21,7 @@ services:
       - ./db/敏感词库初始化.sql:/docker-entrypoint-initdb.d/02-words.sql:ro
       - ./db/03-integrity.sql:/docker-entrypoint-initdb.d/03-integrity.sql:ro
       - ./db/04-message-lookup.sql:/docker-entrypoint-initdb.d/04-message-lookup.sql:ro
+      - ./db/05-message-delivery.sql:/docker-entrypoint-initdb.d/05-message-delivery.sql:ro
     networks: [services]
     healthcheck:
       test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u boxim -D im_platform -Nse 'SELECT 1 FROM im_group_message LIMIT 0'"]

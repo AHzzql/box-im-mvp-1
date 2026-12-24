@@ -1,7 +1,8 @@
 package com.bx.implatform.task.consumer;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
-import com.bx.imclient.IMClient;
+import com.bx.implatform.delivery.MessageOutbox;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.bx.imcommon.enums.IMTerminalType;
 import com.bx.imcommon.model.IMGroupMessage;
 import com.bx.imcommon.model.IMUserInfo;
@@ -35,7 +36,8 @@ import java.util.List;
 @RedisMQListener(queue = RedisKey.IM_QUEUE_GROUP_UNBAN)
 public class GroupUnbanConsumerTask extends RedisMQConsumer<GroupUnbanDTO> {
 
-    private final IMClient imClient;
+    private final MessageOutbox outbox;
+    private final TransactionTemplate transactions;
 
     private final GroupMessageService groupMessageService;
 
@@ -56,14 +58,16 @@ public class GroupUnbanConsumerTask extends RedisMQConsumer<GroupUnbanDTO> {
         message.setStatus(MessageStatus.PENDING.code());
         message.setSendNickName("系统管理员");
         message.setType(MessageType.TIP_TEXT.code());
-        groupMessageService.saveMessage(message);
-        // 推送提示语到群聊中
-        GroupMessageVO msgInfo = BeanUtils.copyProperties(message, GroupMessageVO.class);
-        IMGroupMessage<GroupMessageVO> sendMessage = new IMGroupMessage<>();
-        sendMessage.setSender(new IMUserInfo(Constant.SYS_USER_ID, IMTerminalType.PC.code()));
-        sendMessage.setRecvIds(userIds);
-        sendMessage.setSendToSelf(false);
-        sendMessage.setData(msgInfo);
-        imClient.sendGroupMessage(sendMessage);
+        transactions.executeWithoutResult(tx -> {
+            groupMessageService.saveMessage(message);
+            // 推送提示语到群聊中
+            GroupMessageVO msgInfo = BeanUtils.copyProperties(message, GroupMessageVO.class);
+            IMGroupMessage<GroupMessageVO> sendMessage = new IMGroupMessage<>();
+            sendMessage.setSender(new IMUserInfo(Constant.SYS_USER_ID, IMTerminalType.PC.code()));
+            sendMessage.setRecvIds(userIds);
+            sendMessage.setSendToSelf(false);
+            sendMessage.setData(msgInfo);
+            outbox.enqueue(message, sendMessage);
+        });
     }
 }

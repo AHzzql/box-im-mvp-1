@@ -1,10 +1,10 @@
 // 仅在本分支独立实例创建样本。拒绝向任意 URL、旧容器或旧数据卷写入。
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { checkEntry, checkService, suffix } from './mysql.mjs';
+import { checkHost, checkEntry, checkService, suffix } from './mysql.mjs';
 export { sql } from './mysql.mjs';
 
-export const root = 'http://127.0.0.1:18084';
+export const root = 'http://' + checkHost;
 checkEntry();
 for (const service of ['web', 'im-platform', 'im-server', 'redis', 'minio']) checkService(service);
 

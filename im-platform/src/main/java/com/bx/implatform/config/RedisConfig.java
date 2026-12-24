@@ -54,7 +54,7 @@ public class RedisConfig extends CachingConfigurerSupport {
         // 设置redis缓存管理器
         RedisCacheConfiguration cacheConfiguration = RedisCacheConfiguration.defaultCacheConfig().entryTtl(Duration.ofSeconds(600))
             .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(jackson2JsonRedisSerializer()));
-        return RedisCacheManager.builder(factory).cacheDefaults(cacheConfiguration).build();
+        return RedisCacheManager.builder(factory).cacheDefaults(cacheConfiguration).transactionAware().build();
     }
 
 

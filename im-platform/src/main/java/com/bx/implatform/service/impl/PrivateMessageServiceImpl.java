@@ -15,6 +15,9 @@ import com.bx.imcommon.model.IMUserInfo;
 import com.bx.implatform.annotation.RedisLock;
 import com.bx.implatform.contant.Constant;
 import com.bx.implatform.contant.RedisKey;
+import com.bx.implatform.delivery.CommitActions;
+import com.bx.implatform.delivery.MessageOutbox;
+import com.bx.implatform.delivery.SendRequests;
 import com.bx.implatform.dto.ChatDeleteDTO;
 import com.bx.implatform.dto.MessageDeleteDTO;
 import com.bx.implatform.dto.PrivateMessageDTO;
@@ -44,6 +47,7 @@ import org.redisson.api.RedissonClient;
 import org.springframework.aop.framework.AopContext;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
@@ -58,11 +62,14 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
 
     private final FriendService friendService;
     private final IMClient imClient;
+    private final MessageOutbox outbox;
+    private final SendRequests requests;
     private final MessageDeletionService messageDeletionService;
     private final SensitiveFilterUtil sensitiveFilterUtil;
     private final RedisTemplate<String, Object> redisTemplate;
     private final RedissonClient redissonClient;
 
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     @Override
     public PrivateMessageVO sendMessage(PrivateMessageDTO dto) {
         validMessage(dto);
@@ -70,6 +77,10 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         Boolean isFriends = friendService.isFriend(session.getUserId(), dto.getRecvId());
         if (Boolean.FALSE.equals(isFriends)) {
             throw new GlobalException("您已不是对方好友，无法发送消息");
+        }
+        SendRequests.Reservation request = requests.claim(session.getUserId(), dto);
+        if (request.messageId() != null) {
+            return BeanUtils.copyProperties(getById(request.messageId()), PrivateMessageVO.class);
         }
         // 保存消息
         PrivateMessage message = BeanUtils.copyProperties(dto, PrivateMessage.class);
@@ -84,6 +95,7 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         // 保存消息(走代理触发分布式锁)
         PrivateMessageServiceImpl proxy = (PrivateMessageServiceImpl) AopContext.currentProxy();
         proxy.saveMessage(message);
+        request.bind(message.getId());
         // 推送消息
         PrivateMessageVO vo = BeanUtils.copyProperties(message, PrivateMessageVO.class);
         IMPrivateMessage<PrivateMessageVO> sendMessage = new IMPrivateMessage<>();
@@ -92,7 +104,7 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         sendMessage.setSendToSelf(true);
         sendMessage.setData(vo);
         sendMessage.setSendResult(true);
-        imClient.sendPrivateMessage(sendMessage);
+        outbox.enqueue(message, sendMessage);
         log.info("发送私聊消息,发送id:{},接收id:{},内容:{}", session.getUserId(), dto.getRecvId(), dto.getContent());
         return vo;
     }
@@ -138,7 +150,7 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         sendMessage.setSender(new IMUserInfo(session.getUserId(), session.getTerminal()));
         sendMessage.setRecvId(vo.getRecvId());
         sendMessage.setData(vo);
-        imClient.sendPrivateMessage(sendMessage);
+        outbox.enqueue(message, sendMessage);
         log.info("撤回私聊消息，发送id:{},接收id:{}，内容:{}", message.getSendId(), message.getRecvId(),
                 message.getContent());
         return vo;
@@ -175,6 +187,7 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         if (!messageIds.isEmpty()) {
             LambdaUpdateWrapper<PrivateMessage> updateWrapper = Wrappers.lambdaUpdate();
             updateWrapper.in(PrivateMessage::getId, messageIds);
+            updateWrapper.eq(PrivateMessage::getStatus, MessageStatus.PENDING.code());
             updateWrapper.set(PrivateMessage::getStatus, MessageStatus.DELIVERED.code());
             update(updateWrapper);
         }
@@ -268,16 +281,19 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
      * 保存消息 加分布式锁是为了让数据库自增id和seq_no保持同序
      */
     @Override
-    @RedisLock(prefixKey = RedisKey.IM_LOCK_PRIVATE_MESSAGE_SAVE, key = "#message.convKey")
+    @RedisLock(prefixKey = RedisKey.IM_LOCK_PRIVATE_MESSAGE_SAVE, key = "#message.convKey", throughTransaction = true)
     public void saveMessage(PrivateMessage message) {
         if (StrUtil.isEmpty(message.getLocalId())) {
             message.setLocalId(IdWorker.getIdStr());
         }
         message.setSeqNo(getNextSeqNo(message.getConvKey()));
-        save(message);
-        // 记录消息最大id
+        if (!save(message)) {
+            throw new IllegalStateException("消息保存失败");
+        }
+        // 提交后、会话锁释放前更新末条缓存
         String key = StrUtil.join(":", RedisKey.IM_PRIVATE_MESSAGE_MAX_ID, message.getConvKey());
-        redisTemplate.opsForValue().set(key, message.getId(), Constant.MAX_OFFLINE_MESSAGE_DAYS, TimeUnit.DAYS);
+        CommitActions.afterCommit(() -> redisTemplate.opsForValue().set(
+                key, message.getId(), Constant.MAX_OFFLINE_MESSAGE_DAYS, TimeUnit.DAYS));
     }
 
     @Override
