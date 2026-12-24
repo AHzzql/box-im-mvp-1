@@ -19,7 +19,6 @@
         /* 模块配置 */
         "modules" : {
             "Camera" : {},
-            "Record" : {},
             "Bluetooth" : {},
             "SQLite" : {}
         },
@@ -46,8 +45,7 @@
                     "<uses-permission android:name=\"android.permission.FLASHLIGHT\"/>",
                     "<uses-feature android:name=\"android.hardware.camera\"/>",
                     "<uses-permission android:name=\"android.permission.WRITE_SETTINGS\"/>",
-                    "<uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />",
-                    "<uses-permission android:name=\"android.permission.RECORD_AUDIO\" />"
+                    "<uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />"
                 ],
                 "abiFilters" : [ "armeabi-v7a", "arm64-v8a", "x86" ],
                 "minSdkVersion" : 21
@@ -56,7 +54,6 @@
             "ios" : {
                 "dSYMs" : false,
                 "privacyDescription" : {
-                    "NSMicrophoneUsageDescription" : "",
                     "NSCameraUsageDescription" : ""
                 },
                 "idfa" : false

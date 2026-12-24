@@ -76,21 +76,40 @@ console.log('建群后首条文本：受邀成员补拉/按序号历史', visibi
 if (!reference) assert.deepEqual(visibility, [true, true]);
 console.log('PASS 私聊未送达 → 离线补拉后送达');
 
-const upload = async (image) => {
+if (!reference) {
+  for (const type of [3, 4, 40, 100]) {
+    for (const target of [{ recvId: b.id }, { groupId }]) {
+      await assert.rejects(send(a, target, '{}', type), /仅支持文字、图片和文件消息/);
+    }
+  }
+  console.log('PASS 私聊和群聊入口拒绝语音、视频和通话类型');
+}
+const upload = async (image, avatar = false) => {
   const bytes = image ? readFileSync(new URL('../im-web/public/logo.png', import.meta.url)) : Buffer.from('讨论要点');
   const form = new FormData();
   form.set('file', new Blob([bytes], { type: image ? 'image/png' : 'text/plain' }), image ? '盒子.png' : '提纲.txt');
-  const data = await a.request(image ? '/image/upload?isPermanent=false' : '/file/upload', form);
+  const data = await a.request(image ? '/image/upload?isPermanent=' + avatar + '&thumbSize=20' : '/file/upload', form);
   const url = image ? data.originUrl : data;
   assert.equal(new URL(url).origin, root);
   const res = await fetch(url, { redirect: 'error' });
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), bytes);
   return image ? data : { url, name: '提纲.txt', size: bytes.length };
 };
+const profile = await a.request('/user/self');
+const avatar = await upload(true, true);
+assert.equal(new URL(avatar.thumbUrl).origin, root);
+await a.request('/user/update', { ...profile, headImage: avatar.originUrl, headImageThumb: avatar.thumbUrl }, 'PUT');
+assert.equal((await a.request('/user/self')).headImage, avatar.originUrl);
+assert.equal((await b.request('/friend/list')).find((f) => f.id === a.id).headImage, avatar.thumbUrl);
+assert.equal((await b.request('/group/members/' + groupId)).find((m) => m.userId === a.id).headImage, avatar.thumbUrl);
+console.log('PASS 头像保存并同步至好友及群成员资料');
 for (const type of [1, 2]) {
   const m = await send(a, { recvId: b.id }, JSON.stringify(await upload(type === 1)), type);
   const history = await b.request('/message/private/history', { friendId: a.id, seqNos: [m.seqNo] });
   assert.equal(history[0].content, m.content);
+  const g = await send(a, { groupId }, m.content, type);
+  const groupHistory = await b.request('/message/group/history', { groupId, seqNos: [g.seqNo] });
+  assert.equal(groupHistory[0].content, m.content);
 }
 console.log('PASS 本地图片与文件上传、消息落库、按序号查询、下载字节一致');
 

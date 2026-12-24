@@ -35,10 +35,7 @@
 					</scroll-view>
 				</view>
 				<view class="send-bar">
-					<view v-if="!showRecord" class="iconfont icon-voice-circle" @click="onRecorderInput()"></view>
-					<view v-else class="iconfont icon-keyboard" @click="onKeyboardInput()"></view>
-					<chat-record v-if="showRecord" class="chat-record" @send="onSendRecord"></chat-record>
-					<view v-else class="send-text">
+					<view class="send-text">
 						<editor id="editor" class="send-text-area" :placeholder="isReceipt ? '[回执消息]' : ''" :read-only="isReadOnly"
 							@focus="onEditorFocus" @blur="onEditorBlur" @ready="onEditorReady" @input="onTextInput">
 						</editor>
@@ -76,10 +73,6 @@
 								<view class="tool-icon iconfont icon-camera"></view>
 							</image-upload>
 							<view class="tool-name">拍摄</view>
-						</view>
-						<view class="chat-tools-item" @click="onRecorderInput()">
-							<view class="tool-icon iconfont icon-microphone"></view>
-							<view class="tool-name">语音消息</view>
 						</view>
 						<view v-if="isGroup" class="chat-tools-item" @click="switchReceipt()">
 							<view class="tool-icon iconfont icon-receipt" :class="isReceipt ? 'active' : ''"></view>
@@ -128,7 +121,6 @@ export default {
 			isReceipt: false, // 是否回执消息
 			scrollMessageLocalId: 0, // 滚动条定位为到哪条消息
 			chatTabBox: 'none',
-			showRecord: false,
 			chatMainHeight: 800, // 聊天窗口高度
 			keyboardHeight: 310, // 键盘高度
 			screenHeight: 1000, // 屏幕高度
@@ -149,32 +141,6 @@ export default {
 		}
 	},
 	methods: {
-		onRecorderInput() {
-			this.showRecord = true;
-			this.switchChatTabBox('none');
-		},
-		onKeyboardInput() {
-			this.showRecord = false;
-			this.switchChatTabBox('none');
-		},
-		async onSendRecord(data) {
-			const message = {
-				localId: this.$nextSnowflakeId(),
-				content: JSON.stringify(data),
-				type: this.$enums.MESSAGE_TYPE.AUDIO,
-				receipt: this.isReceipt
-			}
-			// 填充对方id
-			this.fillTargetId(message, this.conversation.targetId);
-			this.isReceipt = false;
-			// 本地消息	
-			const localMessage = this.buildLocalMessage(message);
-			await this.insertMessage(localMessage);
-			await this.processSendMessage(this.conversation, message, localMessage);
-			// 关闭录音窗口
-			this.showRecord = false;
-			this.readedMessage();
-		},
 		switchReceipt() {
 			this.isReceipt = !this.isReceipt;
 		},
@@ -312,11 +278,9 @@ export default {
 			chatStore.scrollToMessage(localId)
 		},
 		onShowEmoChatTab() {
-			this.showRecord = false;
 			this.switchChatTabBox('emo')
 		},
 		onShowToolsChatTab() {
-			this.showRecord = false;
 			this.switchChatTabBox('tools')
 		},
 		switchChatTabBox(chatTabBox) {
@@ -1219,10 +1183,6 @@ export default {
 				font-size: 60rpx;
 				margin: 0 10rpx;
 				color: $icon-color;
-			}
-
-			.chat-record {
-				flex: 1;
 			}
 
 			.send-text {

@@ -62,7 +62,6 @@
                       <div class="icon iconfont icon-floder" />
                     </FileUpload>
                   </div>
-                  <div title="发送语音" class="icon iconfont icon-microphone" @click="showRecordBox" />
                   <div
                     v-show="isGroup"
                     title="回执消息"
@@ -104,7 +103,6 @@
       </el-main>
     </el-container>
     <ChatEmotion ref="emoBoxRef" @emotion="onEmotion" />
-    <ChatRecord ref="recordRef" @send="onSendRecord" />
     <ChatHistory
       ref="chatHistoryRef"
       :conversation="conversation"
@@ -125,7 +123,6 @@ import ChatInput, { type ChatInputSubmitItem } from '@/components/chat/ChatInput
 import ChatEmotion from '@/components/chat/ChatEmotion.vue';
 import ChatGroupSide from '@/components/chat/ChatGroupSide.vue';
 import ChatPrivateSide from '@/components/chat/ChatPrivateSide.vue';
-import ChatRecord from '@/components/chat/ChatRecord.vue';
 import request from '@/utils/request';
 import ChatHistory from '@/components/chat/ChatHistory.vue';
 import FileUpload from '@/components/common/FileUpload.vue';
@@ -170,7 +167,6 @@ const { messages, loading, pendingLocateMessage } = storeToRefs(chatStore);
 const scrollBoxRef = ref<HTMLElement>();
 const chatInputRef = ref<InstanceType<typeof ChatInput>>();
 const emoBoxRef = ref<InstanceType<typeof ChatEmotion>>();
-const recordRef = ref<InstanceType<typeof ChatRecord>>();
 const emotionRef = ref<HTMLElement>();
 const chatHistoryRef = ref<InstanceType<typeof ChatHistory>>();
 const lastScrollTime = ref(0);
@@ -687,27 +683,6 @@ const onClickMore = () => {
     // 刷新一下群和成员信息
     loadGroup(group.value.id);
   }
-};
-
-const showRecordBox = () => {
-  recordRef.value?.open();
-};
-
-const onSendRecord = async (data: { duration: number; url: string }) => {
-  const message = {
-    localId: nextSnowflakeId(),
-    content: JSON.stringify(data),
-    type: MESSAGE_TYPE.AUDIO,
-    receipt: isReceipt.value
-  };
-  // 填充对方id
-  fillTargetId(message, props.conversation.targetId);
-  isReceipt.value = false;
-  // 本地消息
-  const localMessage = buildLocalMessage(message);
-  await insertMessage(localMessage);
-  await processSendMessage(props.conversation, message, localMessage);
-  chatInputRef.value?.focus();
 };
 
 const showEmotionBox = () => {

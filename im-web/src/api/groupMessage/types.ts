@@ -7,7 +7,7 @@ export interface GroupMessageDTO {
   groupId: number;
   /** 发送内容 */
   content: string;
-  /** 消息类型 0:文字 1:图片 2:文件 3:语音 4:视频 */
+  /** 发送类型 0:文字 1:图片 2:文件 */
   type: number;
   /** 被@用户列表 */
   atUserIds?: number[];

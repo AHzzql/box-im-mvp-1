@@ -18,7 +18,6 @@ import btnBar from '@/components/bar/btn-bar'
 import switchBar from '@/components/bar/switch-bar'
 import { initDB, getDB } from '@/db/index.js';
 // #ifdef H5
-import * as recorder from './common/recorder-h5';
 import ImageResize from "quill-image-resize-mp";
 import Quill from "quill";
 import hljs from "highlight.js";
@@ -30,9 +29,6 @@ window.ImageResize = { default: ImageResize };
 // 调试器
 // import VConsole from 'vconsole'
 // new VConsole();
-// #endif
-// #ifndef H5
-import * as recorder from './common/recorder-app';
 // #endif
 export function createApp() {
 	const app = createSSRApp(App)
@@ -51,7 +47,6 @@ export function createApp() {
 	app.config.globalProperties.$str = str;
 	app.config.globalProperties.$enums = enums;
 	app.config.globalProperties.$date = date;
-	app.config.globalProperties.$rc = recorder;
 	app.config.globalProperties.$nextSnowflakeId = nextSnowflakeId;
 	// 初始化时再挂载db
 	app.config.globalProperties.$mountDb = async () => {

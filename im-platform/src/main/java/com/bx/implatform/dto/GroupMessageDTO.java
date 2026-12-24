@@ -1,6 +1,8 @@
 package com.bx.implatform.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -27,7 +29,9 @@ public class GroupMessageDTO {
     private String content;
 
     @NotNull(message = "消息类型不可为空")
-    @Schema(description = "消息类型 0:文字 1:图片 2:文件 3:语音 4:视频")
+    @Min(value = 0, message = "仅支持文字、图片和文件消息")
+    @Max(value = 2, message = "仅支持文字、图片和文件消息")
+    @Schema(description = "消息类型 0:文字 1:图片 2:文件")
     private Integer type;
 
     @Schema(description = "是否回执消息")
