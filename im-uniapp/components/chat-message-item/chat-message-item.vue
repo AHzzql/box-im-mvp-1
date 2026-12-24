@@ -49,7 +49,7 @@
 								<text v-if="audioPlayState == 'PLAYING'" class="iconfont icon-pause"></text>
 							</view>
 						</view>
-						<view v-if="isAction" class="chat-realtime message-text" @click="$emit('call')">
+						<view v-if="isAction" class="chat-realtime message-text">
 							<text v-if="message.type == $enums.MESSAGE_TYPE.ACT_RT_VOICE" class="iconfont icon-chat-voice"></text>
 							<text v-if="message.type == $enums.MESSAGE_TYPE.ACT_RT_VIDEO" class="iconfont icon-chat-video"></text>
 							<text>{{ message.content }}</text>

@@ -14,13 +14,3 @@ export const isTip = (type: number) => {
 export const isAction = (type: number) => {
   return type >= 40 && type < 50;
 };
-
-// 单人通话信令
-export const isRtcPrivate = (type: number) => {
-  return type >= 100 && type < 200;
-};
-
-// 多人通话信令
-export const isRtcGroup = (type: number) => {
-  return type >= 200 && type < 300;
-};

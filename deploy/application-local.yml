@@ -16,8 +16,3 @@ storage:
   file-path: file
   video-path: video
   expire-in: 180
-
-webrtc:
-  max-channel: 9
-  # 本机浏览器直接协商媒体连接，不向外部 STUN 服务器发送请求。
-  iceServers: []

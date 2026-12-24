@@ -12,8 +12,6 @@ import lombok.AllArgsConstructor;
  * 50-60: 后台操作类消息: 用户封禁、群组封禁等
  * 80-89: 好友变化消息
  * 90-99: 群聊变化消息
- * 100-199: 单人语音通话rtc信令
- * 200-299: 多人语音通话rtc信令
  *
  */
 @AllArgsConstructor
@@ -42,28 +40,7 @@ public enum MessageType {
     GROUP_NEW(90, "新增群聊"),
     GROUP_DEL(91, "删除群聊"),
     GROUP_DND(92, "群聊免打扰"),
-    GROUP_TOP(93, "群聊会话置顶"),
-    RTC_CALL_VOICE(100, "语音呼叫"),
-    RTC_CALL_VIDEO(101, "视频呼叫"),
-    RTC_ACCEPT(102, "接受"),
-    RTC_REJECT(103, "拒绝"),
-    RTC_CANCEL(104, "取消呼叫"),
-    RTC_FAILED(105, "呼叫失败"),
-    RTC_HANDUP(106, "挂断"),
-    RTC_CANDIDATE(107, "同步candidate"),
-    RTC_GROUP_SETUP(200,"发起群视频通话"),
-    RTC_GROUP_ACCEPT(201,"接受通话呼叫"),
-    RTC_GROUP_REJECT(202,"拒绝通话呼叫"),
-    RTC_GROUP_FAILED(203,"拒绝通话呼叫"),
-    RTC_GROUP_CANCEL(204,"取消通话呼叫"),
-    RTC_GROUP_QUIT(205,"退出通话"),
-    RTC_GROUP_INVITE(206,"邀请进入通话"),
-    RTC_GROUP_JOIN(207,"主动进入通话"),
-    RTC_GROUP_OFFER(208,"推送offer信息"),
-    RTC_GROUP_ANSWER(209,"推送answer信息"),
-    RTC_GROUP_CANDIDATE(210,"同步candidate"),
-    RTC_GROUP_DEVICE(211,"设备操作"),
-    ;
+    GROUP_TOP(93, "群聊会话置顶");
 
     private final Integer code;
 

@@ -1,5 +1,5 @@
 <script>
-import { chatStore, friendStore, groupStore, configStore, userStore } from '@/store/stores.js'
+import { chatStore, friendStore, groupStore, userStore } from '@/store/stores.js'
 import http from './common/request';
 import * as msgType from './common/messageType';
 import * as enums from './common/enums';
@@ -81,14 +81,12 @@ export default {
 			promises.push(friendStore.loadFriend());
 			promises.push(groupStore.loadGroup());
 			promises.push(chatStore.loadConversations());
-			promises.push(configStore.loadConfig());
 			return Promise.all(promises);
 		},
 		unloadStore() {
 			friendStore.clear();
 			groupStore.clear();
 			chatStore.clear();
-			configStore.clear();
 			userStore.clear();
 		},
 		pullOfflineMessage() {

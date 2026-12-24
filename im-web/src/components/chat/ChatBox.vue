@@ -32,7 +32,6 @@
                       @recall="onRecallMessage"
                       @downloadFile="onDownloadFile"
                       @downloadImage="onDownloadImage"
-                      @call="onCall(m.type)"
                       @atMember="onAtMember"
                       @audioStateChange="onAudioStateChange" />
                   </div>
@@ -70,9 +69,6 @@
                     class="icon iconfont icon-receipt"
                     :class="{ 'chat-tool-active': isReceipt }"
                     @click="onSwitchReceipt" />
-                  <div v-show="isPrivate" title="语音通话" class="icon iconfont icon-rtc-voice" @click="showPrivateVideo('voice')" />
-                  <div v-show="isGroup" title="多人通话" class="icon iconfont icon-rtc-video" @click="onGroupVideo" />
-                  <div v-show="isPrivate" title="视频通话" class="icon iconfont icon-rtc-video" @click="showPrivateVideo('video')" />
                   <div title="聊天记录" class="icon iconfont icon-chat-history" @click="showHistoryBox" />
                 </div>
                 <div class="send-content-area">
@@ -665,35 +661,6 @@ const scrollToAtMessage = async () => {
   }
   await locateMessage(atMessage);
   await chatStore.resetAtMessage(props.conversation.key);
-};
-
-const showPrivateVideo = (mode: string) => {
-  if (!isFriend.value) {
-    ElMessage.error('你已不是对方好友,无法呼叫');
-    return;
-  }
-  if (userStore.isInRtc) {
-    ElMessage.error('您已在通话中');
-    return;
-  }
-  eventBus.emit('openPrivateVideo', {
-    mode,
-    isHost: true,
-    friend: friend.value
-  }); // 通过home.vue打开单人视频窗口
-};
-
-const onGroupVideo = () => {
-  // 开源版：打开多人通话说明弹窗（商业版引流入口）
-  eventBus.emit('openGroupVideo');
-};
-
-const onCall = (type?: number) => {
-  if (type == MESSAGE_TYPE.ACT_RT_VOICE) {
-    showPrivateVideo('voice');
-  } else if (type == MESSAGE_TYPE.ACT_RT_VIDEO) {
-    showPrivateVideo('video');
-  }
 };
 
 const onAtMember = (member: { userId: number; showNickName: string }) => {

@@ -21,24 +21,7 @@ export const MESSAGE_TYPE = {
   GROUP_NEW: 90,
   GROUP_DEL: 91,
   GROUP_DND: 92,
-  GROUP_TOP: 93,
-  RTC_CALL_VOICE: 100,
-  RTC_CALL_VIDEO: 101,
-  RTC_ACCEPT: 102,
-  RTC_REJECT: 103,
-  RTC_CANCEL: 104,
-  RTC_FAILED: 105,
-  RTC_HANDUP: 106,
-  RTC_CANDIDATE: 107
-} as const;
-
-/** RTC 状态 */
-export const RTC_STATE = {
-  FREE: 0,
-  WAIT_CALL: 1,
-  WAIT_ACCEPT: 2,
-  ACCEPTED: 3,
-  CHATING: 4
+  GROUP_TOP: 93
 } as const;
 
 /** 终端类型 */

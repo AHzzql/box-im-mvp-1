@@ -35,10 +35,3 @@ storage:
   # region: huadong # huadong | huabei | huanan | beimei | xinjiapo | auto
   # domain: https://cdn.yourdomain.com  # 绑定的访问域名（必填，勿用 s3.*.qiniucs.com）
   # bucket-name: box-im
-
-webrtc:
-  max-channel: 9 # 多人通话最大通道数量，最大不能超过16,建议值:4,9,16
-  iceServers:
-    - urls: stun:stun.l.google.com:19302
-
-

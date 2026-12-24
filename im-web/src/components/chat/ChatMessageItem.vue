@@ -44,8 +44,8 @@
               :mine="mine"
               @audioStateChange="onVoiceStateChange" />
             <div v-else-if="isAction" class="chat-action message-text">
-              <span v-if="message.type == MESSAGE_TYPE.ACT_RT_VOICE" :title="'重新呼叫'" class="iconfont icon-chat-voice" @click="emit('call')" />
-              <span v-if="message.type == MESSAGE_TYPE.ACT_RT_VIDEO" :title="'重新呼叫'" class="iconfont icon-chat-video" @click="emit('call')" />
+              <span v-if="message.type == MESSAGE_TYPE.ACT_RT_VOICE" class="iconfont icon-chat-voice" />
+              <span v-if="message.type == MESSAGE_TYPE.ACT_RT_VIDEO" class="iconfont icon-chat-video" />
               <span>{{ displayContentText }}</span>
             </div>
             <div v-else class="message-text">{{ '[暂不支持该消息类型]' }}</div>
@@ -125,7 +125,7 @@ const props = defineProps({
   }
 });
 
-const emit = defineEmits(['resend', 'delete', 'recall', 'downloadFile', 'downloadImage', 'call', 'audioStateChange', 'copy', 'atMember']);
+const emit = defineEmits(['resend', 'delete', 'recall', 'downloadFile', 'downloadImage', 'audioStateChange', 'copy', 'atMember']);
 
 const userStore = useUserStore();
 const configStore = useConfigStore();

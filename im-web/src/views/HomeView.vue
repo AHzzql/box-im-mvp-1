@@ -57,8 +57,6 @@
     <UserInfo ref="userInfoRef" />
     <FullImage ref="fullImageRef" />
     <GroupInfo ref="groupInfoRef" />
-    <RtcPrivateVideo ref="rtcPrivateVideoRef" />
-    <RtcGroupVideo ref="rtcGroupVideoRef" />
   </div>
 </template>
 
@@ -72,9 +70,6 @@ import HeadImage from '@/components/common/HeadImage.vue';
 import UserInfo from '@/components/common/UserInfo.vue';
 import FullImage from '@/components/common/FullImage.vue';
 import GroupInfo from '@/components/group/GroupInfo.vue';
-import RtcPrivateVideo from '@/components/rtc/RtcPrivateVideo.vue';
-import type { PrivateRtcInfo } from '@/components/rtc/RtcPrivateVideo.vue';
-import RtcGroupVideo from '@/components/rtc/RtcGroupVideo.vue';
 import { loadPrivateOfflineMessage } from '@/api/privateMessage';
 import type { PrivateMessageVO } from '@/api/privateMessage/types';
 import { loadGroupOfflineMessage } from '@/api/groupMessage';
@@ -92,7 +87,7 @@ import * as auth from '@/utils/auth';
 import eventBus, { type EventBusEvents, type FullImagePayload } from '@/utils/eventBus';
 import * as wsApi from '@/utils/wssocket';
 import { MESSAGE_TYPE, MESSAGE_STATUS, CONVERSATION_TYPE, FORCE_LOGOUT_TYPE } from '@/utils/enums';
-import { isNormal, isTip, isAction, isRtcPrivate, isRtcGroup } from '@/utils/messageType';
+import { isNormal, isTip, isAction } from '@/utils/messageType';
 import { previewContent, previewTip } from '@/utils/messageUtil';
 import { setTitleTip } from '@/utils/title';
 import tipAudioUrl from '@/assets/audio/tip.mp3';
@@ -113,8 +108,6 @@ const privateMessagesBuffer = ref<ChatMessage[]>([]);
 const groupMessagesBuffer = ref<ChatMessage[]>([]);
 let audio: HTMLAudioElement | null = null;
 let lastPlayAudioTime = Date.now() - 1000;
-const rtcPrivateVideoRef = ref<InstanceType<typeof RtcPrivateVideo>>();
-const rtcGroupVideoRef = ref<InstanceType<typeof RtcGroupVideo>>();
 const userInfoRef = ref<InstanceType<typeof UserInfo>>();
 const fullImageRef = ref<InstanceType<typeof FullImage>>();
 const groupInfoRef = ref<InstanceType<typeof GroupInfo>>();
@@ -521,11 +514,6 @@ const handlePrivateMessage = async (m: ChatMessage) => {
     await chatStore.setTop(convKey, isTop);
     return;
   }
-  // 单人webrtc 信令
-  if (m.type != null && isRtcPrivate(m.type)) {
-    rtcPrivateVideoRef.value?.onRTCMessage(m as never);
-    return;
-  }
   // 消息插入
   if (m.type != null && (isNormal(m.type) || isTip(m.type) || isAction(m.type))) {
     const friend = loadFriendInfo(friendId);
@@ -582,11 +570,6 @@ const handleGroupMessage = async (m: ChatMessage) => {
     const isTop = JSON.parse(m.content as string);
     await groupStore.setTop(m.groupId!, isTop);
     await chatStore.setTop(convKey, isTop);
-    return;
-  }
-  // 群视频信令（开源版仅占位，不处理）
-  if (m.type != null && isRtcGroup(m.type)) {
-    rtcGroupVideoRef.value?.onRTCMessage();
     return;
   }
   // 插入群聊消息
@@ -679,7 +662,7 @@ const loadStore = async () => {
   db.open(userStore.userInfo.id);
   // 加载好友要在加载会话前面，否则好友在线状态不显示
   await friendStore.loadFriend();
-  await Promise.all([groupStore.loadGroup(), configStore.loadConfig(), chatStore.loadConversations()]);
+  await Promise.all([groupStore.loadGroup(), chatStore.loadConversations()]);
 };
 
 const initRealtime = () => {
@@ -753,16 +736,6 @@ const onOpenFullImage = (payload: FullImagePayload) => {
   nextTick(() => fullImageRef.value?.open(payload));
 };
 
-const onOpenPrivateVideo = (rtcInfo: unknown) => {
-  // 进入单人视频通话
-  nextTick(() => rtcPrivateVideoRef.value?.open(rtcInfo as PrivateRtcInfo));
-};
-
-const onOpenGroupVideo = () => {
-  // 开源版多人通话入口（商业版说明）
-  nextTick(() => rtcGroupVideoRef.value?.open());
-};
-
 const handleForceLogout = (data: ForceLogoutData) => {
   isExit.value = true;
   wsApi.close(3000);
@@ -806,8 +779,6 @@ onMounted(() => {
   eventBus.on('openUserInfo', onOpenUserInfo);
   eventBus.on('openGroupInfo', onOpenGroupInfo);
   eventBus.on('openFullImage', onOpenFullImage);
-  eventBus.on('openPrivateVideo', onOpenPrivateVideo);
-  eventBus.on('openGroupVideo', onOpenGroupVideo);
   wsApi.close();
   void loadStore()
     .then(() => {
@@ -823,8 +794,6 @@ onUnmounted(() => {
   eventBus.off('openUserInfo', onOpenUserInfo);
   eventBus.off('openGroupInfo', onOpenGroupInfo);
   eventBus.off('openFullImage', onOpenFullImage);
-  eventBus.off('openPrivateVideo', onOpenPrivateVideo);
-  eventBus.off('openGroupVideo', onOpenGroupVideo);
   wsApi.close();
 });
 </script>

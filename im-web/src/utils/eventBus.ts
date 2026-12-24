@@ -15,8 +15,6 @@ export type FullImagePayload =
     };
 
 export type EventBusEvents = {
-  openPrivateVideo: unknown;
-  openGroupVideo: void;
   openUserInfo: { user: UserVO; pos: Pos };
   openGroupInfo: { group: GroupVO; pos: Pos };
   openFullImage: FullImagePayload;

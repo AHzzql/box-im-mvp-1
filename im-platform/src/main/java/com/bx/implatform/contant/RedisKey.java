@@ -65,11 +65,6 @@ public final class RedisKey {
     public static final String IM_LOCK_GROUP_MESSAGE_SAVE = "im:lock:message:group:save";
 
     /**
-     * webrtc 单人通话
-     */
-    public static final String IM_WEBRTC_PRIVATE_SESSION = "im:webrtc:private:session";
-
-    /**
      * 用户被封禁消息队列
      */
     public static final String IM_QUEUE_USER_BANNED = "im:queue:user:banned";

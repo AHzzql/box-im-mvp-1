@@ -54,10 +54,8 @@ import * as auth from '@/utils/auth';
 import { TERMINAL_TYPE } from '@/utils/enums';
 import { login } from '@/api/login';
 import type { LoginDTO } from '@/api/login/types';
-import { useConfigStore } from '@/stores/config';
 
 const router = useRouter();
-const configStore = useConfigStore();
 const formRef = ref<FormInstance>();
 const loading = ref(false);
 const isAutoLogin = ref(true);
@@ -131,7 +129,6 @@ const tryAutoLogin = async () => {
 onMounted(() => {
   isAutoLogin.value = auth.isAutoLoginEnabled();
   loginForm.userName = auth.getSavedUsername();
-  void configStore.loadConfig().catch(() => undefined);
   if (isAutoLogin.value) {
     void tryAutoLogin();
   }

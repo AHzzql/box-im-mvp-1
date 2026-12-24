@@ -10,7 +10,7 @@
 						<view v-if="conversation" class="chat-wrap" @touchmove="onTouchMove">
 							<view v-for="m in messages" :key="m.localId">
 								<chat-message-item :ref="m.localId" :id="'m-' +m.localId" :active="m.localId == activeMessageLocalId"
-									:headImage="headImage(m)" :showName="showName(m)" @call="onRtCall(m)" @resend="onResendMessage"
+									:headImage="headImage(m)" :showName="showName(m)" @resend="onResendMessage"
 									@receipt="onShowReceipt(m)" @longPressHead="onLongPressHead(m)" @audioStateChange="onAudioStateChange"
 									:conversation="conversation" :message="m" @longPressMenu="onShowMessageMenu">
 								</chat-message-item>
@@ -85,21 +85,6 @@
 							<view class="tool-icon iconfont icon-receipt" :class="isReceipt ? 'active' : ''"></view>
 							<view class="tool-name">回执消息</view>
 						</view>
-						<!-- #ifndef MP-WEIXIN -->
-						<!-- 音视频不支持小程序 -->
-						<view v-if="isPrivate" class="chat-tools-item" @click="onPriviteVideo()">
-							<view class="tool-icon iconfont icon-video"></view>
-							<view class="tool-name">视频通话</view>
-						</view>
-						<view v-if="isPrivate" class="chat-tools-item" @click="onPriviteVoice()">
-							<view class="tool-icon iconfont icon-call"></view>
-							<view class="tool-name">语音通话</view>
-						</view>
-						<view v-if="isGroup" class="chat-tools-item" @click="onGroupVideo()">
-							<view class="tool-icon iconfont icon-video"></view>
-							<view class="tool-name">多人通话</view>
-						</view>
-						<!-- #endif -->
 					</view>
 				</scroll-view>
 				<scroll-view v-if="chatTabBox === 'emo'" class="chat-emotion" scroll-y="true"
@@ -125,24 +110,17 @@
 		</long-press-menu>
 		<!-- @用户时选择成员 -->
 		<chat-at-box ref="atBox" :ownerId="group.ownerId" :members="groupMembers" @complete="onAtComplete"></chat-at-box>
-		<!-- 群语音通话时选择成员 -->
-		<!-- #ifndef MP-WEIXIN -->
-		<group-member-selector ref="selBox" :members="groupMembers" :maxSize="configStore.webrtc.maxChannel"
-			@complete="onInviteOk"></group-member-selector>
-		<group-rtc-join ref="rtcJoin" :groupId="group.id"></group-rtc-join>
-		<!-- #endif -->
 		<chat-group-readed ref="chatGroupReaded"></chat-group-readed>
 		<popup-modal ref="modal"></popup-modal>
 	</view>
 </template>
 
 <script>
-import { chatStore, friendStore, groupStore, configStore, userStore } from '@/store/stores.js'
+import { chatStore, friendStore, groupStore, userStore } from '@/store/stores.js'
 import UNI_APP from '@/.env.js';
 export default {
 	data() {
 		return {
-			configStore,
 			chatStore,
 			conversation: {},
 			userInfo: {},
@@ -196,63 +174,6 @@ export default {
 			// 关闭录音窗口
 			this.showRecord = false;
 			this.readedMessage();
-		},
-		onRtCall(message) {
-			if (message.type == this.$enums.MESSAGE_TYPE.ACT_RT_VOICE) {
-				this.onPriviteVoice();
-			} else if (message.type == this.$enums.MESSAGE_TYPE.ACT_RT_VIDEO) {
-				this.onPriviteVideo();
-			}
-		},
-		onPriviteVideo() {
-			if (this.notAllowInputTip) {
-				uni.showToast({ title: this.notAllowInputTip, icon: 'none' });
-				return;
-			}
-			const friendInfo = encodeURIComponent(JSON.stringify(this.friend));
-			uni.navigateTo({
-				url: `/pages/chat/chat-private-video?mode=video&friend=${friendInfo}&isHost=true`
-			})
-		},
-		onPriviteVoice() {
-			if (this.notAllowInputTip) {
-				uni.showToast({ title: this.notAllowInputTip, icon: 'none' });
-				return;
-			}
-			const friendInfo = encodeURIComponent(JSON.stringify(this.friend));
-			uni.navigateTo({
-				url: `/pages/chat/chat-private-video?mode=voice&friend=${friendInfo}&isHost=true`
-			})
-		},
-		onGroupVideo() {
-			// 邀请成员发起通话
-			let ids = [this.mine.id];
-			this.$refs.selBox.init(ids, ids, []);
-			this.$refs.selBox.open();
-		},
-		onInviteOk(ids) {
-			if (ids.length < 2) {
-				return;
-			}
-			let users = [];
-			ids.forEach(id => {
-				const m = this.groupMemberMap.get(id);
-				// 只取部分字段,压缩url长度
-				users.push({
-					id: m.userId,
-					nickName: m.showNickName,
-					headImage: m.headImage,
-					isCamera: false,
-					isMicroPhone: true
-				})
-			})
-			const groupId = this.group.id;
-			const inviterId = this.mine.id;
-			const userInfos = encodeURIComponent(JSON.stringify(users));
-			uni.navigateTo({
-				url: `/pages/chat/chat-group-video?groupId=${groupId}&isHost=true
-						&inviterId=${inviterId}&userInfos=${userInfos}`
-			})
 		},
 		switchReceipt() {
 			this.isReceipt = !this.isReceipt;

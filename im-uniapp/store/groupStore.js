@@ -37,7 +37,6 @@ export default defineStore('groupStore', {
 				this.updateGroup(group)
 			} else {
 				group.members = [];
-				group.rtcInfo = {};
 				this.groups.unshift(group);
 				this.groupMap.set(group.id, group);
 				await getDB().saveGroup(toRaw(group));

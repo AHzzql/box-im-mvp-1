@@ -49,12 +49,6 @@
 			}
 		},
 		{
-			"path": "pages/chat/chat-private-video"
-		},
-		{
-			"path": "pages/chat/chat-group-video"
-		},
-		{
 			"path": "pages/chat/chat-history",
 			"style": {
 				"mp-weixin": {
