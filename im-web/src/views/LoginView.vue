@@ -39,7 +39,6 @@
         </div>
       </el-form>
     </div>
-    <Icp />
   </div>
 </template>
 
@@ -49,7 +48,6 @@ import { useRouter } from 'vue-router';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
 import { Lock, User } from '@element-plus/icons-vue';
 import AuthBackground from '@/components/auth/AuthBackground.vue';
-import Icp from '@/components/common/Icp.vue';
 import * as auth from '@/utils/auth';
 import { TERMINAL_TYPE } from '@/utils/enums';
 import { login } from '@/api/login';

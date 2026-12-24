@@ -155,6 +155,10 @@ async function login(user, phone = false) {
   await page.goto(root + (phone ? '/h5/' : '/'));
   const fields = page.locator(phone ? '.login input' : '.el-form input:visible');
   await fields.nth(0).fill(user.userName);
+  if (!phone && !reference) {
+    assert.equal(await page.locator('.icp, a[href*="beian.miit.gov.cn"]').count(), 0);
+    assert.doesNotMatch(await page.locator('body').innerText(), /粤ICP备/);
+  }
   await fields.nth(1).fill(password);
   const submit = page.locator('.submit-btn');
   if (phone) await submit.tap();
