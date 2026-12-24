@@ -27,7 +27,7 @@ export const sql = (input) =>
       '-c',
       'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --default-character-set=utf8mb4 -u "$MYSQL_USER" -N -B --raw im_platform'
     ],
-    { input, encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024 }
+    { input, stdio: 'pipe', encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024 }
   ).trim();
 
 export const suffix = randomUUID().replaceAll('-', '').slice(0, 9);

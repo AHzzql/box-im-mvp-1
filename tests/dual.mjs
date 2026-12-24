@@ -28,14 +28,36 @@ await assert.rejects(send(b, { recvId: c.id }, '私聊权限检查'), /不是对
 await assert.rejects(send(c, { groupId }, '群聊权限检查'), /不在群聊/);
 await assert.rejects(c.request('/message/group/history', { groupId, seqNos: [1] }), /不在群聊/);
 console.log('PASS 非好友不能私聊，非成员不能发送或查询群消息');
+const reference = process.argv.includes('--reference');
+if (!reference) {
+  await assert.rejects(c.request('/group/members/' + groupId), /未加入群聊/);
+  await assert.rejects(c.request('/group/members/online/' + groupId), /未加入群聊/);
+  await assert.rejects(c.request('/group/invite', { groupId, friendIds: [a.id] }), /未加入群聊/);
+}
 const changedMembers = await checkpoint('/group/members/' + groupId);
 await a.request('/group/invite', { groupId, friendIds: [c.id] });
 assert.deepEqual(
   (await changedMembers()).map((m) => m.userId),
   [c.id]
 );
+if (!reference) {
+  const membership = () =>
+    sql(
+      'SELECT id,created_time,version FROM im_group_member WHERE group_id=' +
+        groupId +
+        ' AND user_id=' +
+        c.id +
+        ';SELECT COUNT(*) FROM im_group_message WHERE group_id=' +
+        groupId
+    );
+  const before = membership();
+  await a.request('/group/invite', { groupId, friendIds: [c.id, c.id] });
+  assert.equal(membership(), before);
+  assert.equal((await c.request('/group/members/' + groupId)).length, 3);
+  assert.ok(Array.isArray(await c.request('/group/members/online/' + groupId)));
+  console.log('PASS 群成员、在线名单及邀请权限；重复邀请不改时间、版本及消息数');
+}
 const delta = (await changedGroups()).map((g) => g.id);
-const reference = process.argv.includes('--reference');
 assert.deepEqual(delta, reference ? [] : [groupId]);
 assert.equal(Number(room.version) > 0, !reference);
 console.log('PASS 好友、群成员版本增量；已入其他群再建群：群主版本', room.version, '本轮群列表增量', delta.length);

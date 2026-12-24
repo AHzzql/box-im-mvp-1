@@ -1,0 +1,51 @@
+// 在本分支的独立 MySQL 上执行。各连接以事务构造自身样本，不提交；自增主键允许留空号。
+import assert from 'node:assert/strict';
+import { sql, suffix } from './fixture.mjs';
+
+const metadata = (table, where) => sql('SELECT COUNT(*) FROM information_schema.' + table + ' WHERE TABLE_SCHEMA=DATABASE() AND ' + where);
+assert.equal(metadata('tables', "table_type='BASE TABLE'"), '9');
+assert.equal(metadata('table_constraints', "constraint_type='FOREIGN KEY'"), '7');
+assert.equal(metadata('columns', "table_name='im_group_member' AND column_name='created_time' AND datetime_precision=3"), '1');
+for (const [table, index, columns] of [
+  ['im_group_member', 'idx_group_version', 'group_id,version'],
+  ['im_group_member', 'idx_user_version', 'user_id,version'],
+  ['im_friend', 'idx_friend_version', 'user_id,version']
+]) {
+  assert.equal(
+    sql(`SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index) FROM information_schema.statistics
+    WHERE table_schema=DATABASE() AND table_name='${table}' AND index_name='${index}'`),
+    columns
+  );
+}
+const tx = `
+ START TRANSACTION;
+ INSERT INTO im_user(user_name,nick_name,password) VALUES ('c1${suffix}','甲','-');
+ SET @a=LAST_INSERT_ID();
+ INSERT INTO im_user(user_name,nick_name,password) VALUES ('c2${suffix}','乙','-');
+ SET @b=LAST_INSERT_ID();
+ INSERT INTO im_friend(user_id,friend_id,friend_nick_name) VALUES(@a,@b,'乙'),(@b,@a,'甲');
+ INSERT INTO im_group(name,owner_id) VALUES ('测试群',@a);
+ SET @g=LAST_INSERT_ID();
+ INSERT INTO im_group_member(group_id,user_id,version) VALUES(@g,@a,1),(@g,@b,2);
+ SET @conversation=CONCAT(@a,'_',@b);
+ INSERT INTO im_private_message(conv_key,seq_no,send_id,recv_id,type,status) VALUES(@conversation,1,@a,@b,0,0);
+ INSERT INTO im_group_message(group_id,seq_no,send_id,type) VALUES(@g,1,@a,0),(@g,2,0,21);
+`;
+assert.equal(sql(tx + 'SELECT COUNT(*) FROM im_group_message WHERE group_id=@g; ROLLBACK;'), '2');
+const checks = [
+  ['重复成员', 1062, 'INSERT INTO im_group_member(group_id,user_id) VALUES(@g,@b)'],
+  ['反向私聊重复序号', 1062, 'INSERT INTO im_private_message(conv_key,seq_no,send_id,recv_id,type,status) VALUES(@conversation,1,@b,@a,0,0)'],
+  ['群内重复序号', 1062, 'INSERT INTO im_group_message(group_id,seq_no,send_id,type) VALUES(@g,2,@b,0)'],
+  ['好友关系不存在', 1452, 'INSERT INTO im_private_message(conv_key,seq_no,send_id,recv_id,type,status) VALUES(@conversation,2,@a,-1,0,0)'],
+  ['群不存在', 1452, 'INSERT INTO im_group_message(group_id,seq_no,send_id,type) VALUES(-1,1,@a,0)'],
+  ['限制删除', 1451, 'DELETE FROM im_friend WHERE user_id=@a AND friend_id=@b']
+];
+for (const [label, errno, statement] of checks) {
+  assert.throws(
+    () => sql(tx + statement + '; ROLLBACK;'),
+    (e) => String(e.stderr).includes('ERROR ' + errno + ' '),
+    label
+  );
+}
+assert.equal(sql(`SELECT COUNT(*) FROM im_user WHERE user_name IN ('c1${suffix}','c2${suffix}')`), '0');
+console.log('PASS 九表、七个外键、毫秒精度、增量索引、系统通知；' + checks.map((item) => item[0]).join('、') + '和事务回滚');

@@ -86,7 +86,8 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         ownerMember.setUserId(user.getId());
         ownerMember.setUserNickName(user.getNickName());
         ownerMember.setHeadImage(user.getHeadImageThumb());
-        groupMemberService.save(ownerMember);
+        // 群主也必须参与群列表和成员列表的版本增量。
+        groupMemberService.saveOrUpdate(ownerMember);
         List<GroupMember> invitedMembers = userIds.stream().map(id -> {
             Friend friend = friendMap.get(id);
             GroupMember groupMember = new GroupMember();
@@ -231,16 +232,20 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
 
     @Override
     public GroupVO findById(Long groupId) {
-        UserSession session = SessionContext.getSession();
         Group group = super.getById(groupId);
         if (Objects.isNull(group)) {
             throw new GlobalException("群组不存在");
         }
-        GroupMember member = groupMemberService.findByGroupAndUserId(groupId, session.getUserId());
+        return convert(group, requireMember(groupId));
+    }
+
+    private GroupMember requireMember(Long groupId) {
+        Long userId = SessionContext.getSession().getUserId();
+        GroupMember member = groupMemberService.findByGroupAndUserId(groupId, userId);
         if (Objects.isNull(member)) {
             throw new GlobalException("您未加入群聊");
         }
-        return convert(group, member);
+        return member;
     }
 
     @Cacheable(key = "#groupId")
@@ -294,19 +299,24 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     public void invite(GroupInviteDTO dto) {
         UserSession session = SessionContext.getSession();
         Group group = this.getAndCheckById(dto.getGroupId());
-        GroupMember member = groupMemberService.findByGroupAndUserId(dto.getGroupId(), session.getUserId());
-        if (Objects.isNull(group) || member.getQuit()) {
+        if (requireMember(dto.getGroupId()).getQuit()) {
             throw new GlobalException("您不在群聊中,邀请失败");
         }
-        // 群聊人数校验
+        // 已在群内的好友不重复计数、更新入群时间或推送入群提示。
         List<GroupMember> members = groupMemberService.findByGroupId(dto.getGroupId(), 0L);
-        long size = members.stream().filter(m -> !m.getQuit()).count();
-        if (dto.getFriendIds().size() + size > Constant.MAX_GROUP_MEMBER) {
+        Set<Long> activeIds = members.stream().filter(m -> !m.getQuit())
+            .map(GroupMember::getUserId).collect(Collectors.toSet());
+        List<Long> friendIds = dto.getFriendIds().stream().distinct()
+            .filter(id -> !activeIds.contains(id)).collect(Collectors.toList());
+        if (friendIds.isEmpty()) {
+            return;
+        }
+        if (friendIds.size() + activeIds.size() > Constant.MAX_GROUP_MEMBER) {
             throw new GlobalException("群聊人数不能大于" + Constant.MAX_GROUP_MEMBER + "人");
         }
         // 找出好友信息
-        List<Friend> friends = friendsService.findByFriendIds(dto.getFriendIds());
-        if (dto.getFriendIds().size() != friends.size()) {
+        List<Friend> friends = friendsService.findByFriendIds(friendIds);
+        if (friendIds.size() != friends.size()) {
             throw new GlobalException("部分用户不是您的好友，邀请失败");
         }
         // 批量保存成员数据
@@ -341,9 +351,11 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
 
     @Override
     public List<GroupMemberVO> findGroupMembers(Long groupId, Long version) {
+        if (requireMember(groupId).getQuit()) {
+            return Collections.emptyList();
+        }
         Group group = getById(groupId);
         List<GroupMember> members = groupMemberService.findByGroupId(groupId, version);
-        List<Long> userIds = members.stream().map(GroupMember::getUserId).collect(Collectors.toList());
         return members.stream().map(m -> {
             GroupMemberVO vo = BeanUtils.copyProperties(m, GroupMemberVO.class);
             // 优先使用好友备注昵称
@@ -355,6 +367,9 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
 
     @Override
     public List<Long> findOnlineMemberIds(Long groupId) {
+        if (requireMember(groupId).getQuit()) {
+            return Collections.emptyList();
+        }
         List<Long> userIds = groupMemberService.findUserIdsByGroupId(groupId);
         return imClient.getOnlineUser(userIds);
     }
