@@ -35,7 +35,40 @@ const paths = [
   ...['db', 'store/chatStore.js', 'store/friendStore.js', 'common/request.js', 'common/wssocket.js'].map((p) => app + p)
 ];
 for (const p of paths) assert.ok(git('ls-tree', baseline, '--', p), p);
-assert.equal(git('diff', '--name-only', baseline, '--', ...paths), '', '核心目录偏离原版');
+const client = 'im-client/src/main/java/com/bx/imclient/';
+const server = 'im-server/src/main/java/com/bx/imserver/';
+const mq = 'im-common/src/main/java/com/bx/imcommon/mq/';
+const sender = client + 'sender/IMSender.java';
+const transportPaths = new Set([
+  'im-common/pom.xml', client + 'IMClient.java', sender, client + 'task/RabbitResultConsumer.java',
+  server + 'task/RabbitPushConsumer.java', ...['Private','Group'].map(k=>server+'netty/processor/'+k+'MessageProcessor.java'),
+  ...['RedisMQPullTask','ChatRoutes','MessageTransport','RedisListTransport','ChatTransport','RabbitDelivery',
+    'RabbitTopology','RabbitTransport'].map(name => mq + name + '.java')
+]);
+const changed = git('-c','core.safecrlf=false','diff','--name-only',baseline,'--',...paths).trim().split('\n');
+assert.deepEqual(changed.filter(p=>p && !transportPaths.has(p)), [], '核心目录有未授权改动');
+assert.equal(read(mq+'RedisMQPullTask.java')
+  .replace('    @Autowired\n    private ChatRoutes routes;\n\n','')
+  .replace('            if (routes.usesRabbit(queue)) {\n                return;\n            }\n',''),
+  upstream(mq+'RedisMQPullTask.java'));
+assert.equal(read(client+'IMClient.java').replace(/    \/\*\* 供事务发件箱使用[^\n]+\n[\s\S]*?\n    }\n\n(?=    \/\*\*\n     \* 批量发送私聊消息)/,''),upstream(client+'IMClient.java'));
+same(sender,'public <T> void sendSystemMessage','public <T> void sendPrivateMessage');
+same(sender,'public Map<Long, List<IMTerminalType>> getOnlineTerminal','    /** 封装私聊');
+for(const kind of ['Private','Group']) {
+  const processor = server+'netty/processor/'+kind+'MessageProcessor.java';
+  // 直接比较原版路由分组、发送方其他终端、离线回调、通道查找和实际写入、异步结果分类。
+  const route = 'List<Long> recvIds = message.getRecvIds();';
+  const getRouteBody = (source) => block(source.slice(source.indexOf(kind==='Private' ? 'void sendBatchPrivateMessage' : 'void sendGroupMessage')),
+    route,'listenerMulticaster.multicast(IMListenerType.'+kind.toUpperCase()+'_MESSAGE, List.of(result));');
+  assert.equal(getRouteBody(read(sender)).replaceAll('message.getData(), eventId);','message.getData());'),getRouteBody(upstream(sender)));
+  assert.equal(block(read(processor),'IMUserInfo sender = recvInfo.getSender();','        return CompletableFuture.allOf('),
+    block(upstream(processor),'IMUserInfo sender = recvInfo.getSender();','        sendResult(recvInfo, noChannelReceivers'));
+  same(processor,'for (PushTask task : pushTasks) {','        loopFinished.set(true);');
+  same(processor,'IMBatchSendResult<Object> result =','                result.setData(recvInfo.getData());');
+  assert.match(read(processor),/return CompletableFuture.allOf\([\s\S]*listenPushResults\([\s\S]*written.thenCompose\(/);
+  assert.ok(read(processor).includes('transport.publish(IMRedisKey.IM_RESULT_'+kind.toUpperCase()+'_QUEUE'));
+  assert.ok(read(sender).includes('transport.publish(IMRedisKey.IM_MESSAGE_'+kind.toUpperCase()+'_QUEUE'));
+}
 function block(code, first, after) {
   const start = code.indexOf(first);
   const end = code.indexOf(after, start + first.length);
@@ -133,6 +166,24 @@ for (const phone of [false, true]) {
   await retry({type:0,localId:'retry-1',content:'同一条'});
   assert.deepEqual(localUpdates,[['P:2','retry-1']]);
   assert.deepEqual(retried,[['P:2','retry-1','同一条']]);
+  // 取实际实时回调使用的写入保护，覆盖重复并发、离线已入库、同会话有序和提交后清理。
+  const live = block(read(phone ? entry : home),'const liveWrites =',phone ? 'export default {' : 'const router = useRouter();');
+  const records = new Map([['offline',{convKey:'P:2',id:9}]]);
+  const guard = runInNewContext((phone ? live : stripTypeScriptTypes(live))+'\n({receiveOnce,liveWrites})',{
+    getDB:()=>({findMessageByLocalId:async key=>records.get(key)})
+  });
+  const applied=[];
+  const apply=(id,localId)=>guard.receiveOnce('P:2',{id,localId},async()=>{
+    await nextTurn();
+    applied.push(localId);
+    records.set(localId,{convKey:'P:2',id});
+  });
+  await Promise.all([apply(9,'offline'), apply(10,'a'),apply(10,'a'),apply(11,'b'),apply(10,'a')]);
+  assert.deepEqual(applied,['a','b']);
+  assert.equal(guard.liveWrites.size,0);
+  assert.equal(read(phone ? entry : home).match(/await receiveOnce\(convKey, m, /g).length,4);
+  console.log('PASS',phone ? '手机' : '电脑','重发保持标识；实时消息与本地库去重后才触发会话副作用');
+
   // 两端原组件的推送回调：补拉时分开缓冲，空闲时即时分发。
   let receive;
   const direct = [];

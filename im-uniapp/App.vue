@@ -1,11 +1,31 @@
 <script>
 import { chatStore, friendStore, groupStore, userStore } from '@/store/stores.js'
+import { getDB } from '@/db/index.js';
 import http from './common/request';
 import * as msgType from './common/messageType';
 import * as enums from './common/enums';
 import * as wsApi from './common/wssocket';
 import { isAccessTokenExpired } from './common/auth';
 import UNI_APP from '@/.env.js'
+
+// 实时推送与离线补拉可能包含同一记录。先按会话串行检查本地库，再更新未读、摘要和提醒。
+const liveWrites = new Map();
+const receiveOnce = async (convKey, m, apply) => {
+  const previous = liveWrites.get(convKey) || Promise.resolve();
+  const write = previous.catch(() => undefined).then(async () => {
+    if (m.id && m.localId) {
+      const saved = await getDB().findMessageByLocalId(m.localId);
+      if (saved?.convKey === convKey && saved.id === m.id) return;
+    }
+    await apply();
+  });
+  liveWrites.set(convKey, write);
+  try {
+    await write;
+  } finally {
+    if (liveWrites.get(convKey) === write) liveWrites.delete(convKey);
+  }
+};
 
 export default {
 	data() {
@@ -360,7 +380,7 @@ export default {
 			}
 			// 消息撤回
 			if (m.type == this.$enums.MESSAGE_TYPE.RECALL) {
-				await chatStore.recallMessage(convKey, m)
+				await receiveOnce(convKey, m, () => chatStore.recallMessage(convKey, m))
 				return;
 			}
 			// 新增好友
@@ -393,7 +413,7 @@ export default {
 			// 消息插入
 			if (this.$msgType.isNormal(m.type) || this.$msgType.isTip(m.type) || this.$msgType.isAction(m.type)) {
 				const friend = this.loadFriendInfo(friendId);
-				await this.insertPrivateMessage(friend, m);
+				await receiveOnce(convKey, m, () => this.insertPrivateMessage(friend, m));
 			}
 		},
 		async insertPrivateMessage(friend, m) {
@@ -442,7 +462,7 @@ export default {
 			}
 			// 消息撤回
 			if (m.type == this.$enums.MESSAGE_TYPE.RECALL) {
-				await chatStore.recallMessage(convKey, m)
+				await receiveOnce(convKey, m, () => chatStore.recallMessage(convKey, m))
 				return;
 			}
 			// 新增群
@@ -470,7 +490,7 @@ export default {
 			// 插入群聊消息
 			if (this.$msgType.isNormal(m.type) || this.$msgType.isTip(m.type) || this.$msgType.isAction(m.type)) {
 				const group = this.loadGroupInfo(m.groupId);
-				await this.insertGroupMessage(group, m);
+				await receiveOnce(convKey, m, () => this.insertGroupMessage(group, m));
 			}
 		},
 		async insertGroupMessage(group, m) {

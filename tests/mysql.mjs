@@ -9,7 +9,7 @@ if (!process.argv.includes('--fixtures')) throw Error('运行前确认是独立�
 export function checkService(service) {
   const id = project + '-' + service + '-1';
   assert.equal(docker('inspect', '-f', '{{ index .Config.Labels "com.docker.compose.project" }}', id), project);
-  if (['mysql', 'minio', 'redis'].includes(service)) {
+  if (['mysql', 'minio', 'redis', 'rabbitmq'].includes(service)) {
     const mounts = docker('inspect', '-f', '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}', id);
     assert.equal(mounts, project + '_' + service + '-data');
   }
@@ -32,4 +32,10 @@ export const sql = (input) =>
 
 export const suffix = randomUUID().replaceAll('-', '').slice(0, 9);
 export const checkHost = process.argv.includes('--isolated') ? '127.0.0.1:18085' : '127.0.0.1:18084';
+export const checkBroker = () => {
+  checkService('rabbitmq');
+  for (const [target, hostPort] of [[5672, 15675], [15672, 25675]]) {
+    assert.equal(docker('port', project + '-rabbitmq-1', target + '/tcp'), '127.0.0.1:' + hostPort);
+  }
+};
 export const checkEntry = () => assert.equal(docker('port', project + '-web-1', '80/tcp'), checkHost);

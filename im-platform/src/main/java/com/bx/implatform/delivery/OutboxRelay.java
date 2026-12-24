@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.Semaphore;
 
 @Slf4j
 @Component
@@ -26,7 +26,8 @@ public class OutboxRelay {
     private final ObjectMapper json;
     private final IMClient imClient;
     private final TaskScheduler scheduler;
-    private final AtomicBoolean running = new AtomicBoolean();
+    // 不同会话可同时发布，数据库队首条件仍保证一个会话只有一条在途。
+    private final Semaphore workers = new Semaphore(2);
 
     @Scheduled(fixedDelay = 1000)
     public void sweep() {
@@ -35,11 +36,11 @@ public class OutboxRelay {
     }
 
     public void wake() {
-        if (running.compareAndSet(false, true)) {
+        if (workers.tryAcquire()) {
             try {
                 scheduler.schedule(this::drain, Instant.now());
             } catch (RuntimeException ex) {
-                running.set(false);
+                workers.release();
                 throw ex;
             }
         }
@@ -65,7 +66,7 @@ public class OutboxRelay {
                 }
             }
         } finally {
-            running.set(false);
+            workers.release();
         }
         wake();
     }
@@ -73,12 +74,14 @@ public class OutboxRelay {
     private boolean dispatch(OutboxStore.Attempt work) throws JsonProcessingException {
         if (work.group()) {
             IMGroupMessage<GroupMessageVO> push = json.readValue(work.payload(), new TypeReference<>() {});
-            imClient.sendGroupMessage(push);
+            return imClient.dispatchGroup(push, work.eventId());
         } else {
             List<IMPrivateMessage<PrivateMessageVO>> batch = json.readValue(work.payload(), new TypeReference<>() {});
-            batch.forEach(imClient::sendPrivateMessage);
+            boolean published = false;
+            for (IMPrivateMessage<PrivateMessageVO> push : batch) {
+                published |= imClient.dispatchPrivate(push, work.eventId());
+            }
+            return published;
         }
-        // 原版 IMClient 正常返回表示已处理（含离线分流），不代表接收端送达。
-        return true;
     }
 }

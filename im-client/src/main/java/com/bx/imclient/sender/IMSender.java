@@ -9,6 +9,7 @@ import com.bx.imcommon.enums.IMSendCode;
 import com.bx.imcommon.enums.IMTerminalType;
 import com.bx.imcommon.model.*;
 import com.bx.imcommon.mq.RedisMQTemplate;
+import com.bx.imcommon.mq.MessageTransport;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -27,6 +28,7 @@ public class IMSender {
     private String appName;
 
     private final MessageListenerMulticaster listenerMulticaster;
+    private final MessageTransport transport;
 
     public <T> void sendSystemMessage(IMSystemMessage<T> message) {
         // 根据群聊每个成员所连的IM-server，进行分组
@@ -76,6 +78,10 @@ public class IMSender {
     }
 
     public <T> void sendPrivateMessage(IMPrivateMessage<T> message) {
+        dispatchPrivate(message, null);
+    }
+
+    public <T> boolean dispatchPrivate(IMPrivateMessage<T> message, String eventId) {
         IMBatchPrivateMessage<T> batch = new IMBatchPrivateMessage<>();
         batch.setSender(message.getSender());
         if (!Objects.isNull(message.getRecvId())) {
@@ -85,10 +91,14 @@ public class IMSender {
         batch.setSendToSelf(message.getSendToSelf());
         batch.setSendResult(message.getSendResult());
         batch.setData(message.getData());
-        sendBatchPrivateMessage(batch);
+        return dispatchBatchPrivate(batch, eventId);
     }
 
     public <T> void sendBatchPrivateMessage(IMBatchPrivateMessage<T> message) {
+        dispatchBatchPrivate(message, null);
+    }
+
+    private <T> boolean dispatchBatchPrivate(IMBatchPrivateMessage<T> message, String eventId) {
         List<Long> recvIds = message.getRecvIds();
         List<Integer> recvTerminals = message.getRecvTerminals();
         List<IMUserInfo> offlineUsers = new ArrayList<>();
@@ -143,7 +153,7 @@ public class IMSender {
             }
             for (Map.Entry<Integer, List<IMUserInfo>> entry : serverMap.entrySet()) {
                 pushPrivateMessage(entry.getKey(), sender, entry.getValue(), message.getSendResult(),
-                        message.getData());
+                        message.getData(), eventId);
             }
         }
         // 自己的其它终端在线则入队；sendResult 固定 false，与单条私聊「同步给自己」行为一致
@@ -153,7 +163,7 @@ public class IMSender {
                 Integer serverId = (Integer)serverIds.get(recvKeyCount + i);
                 if (serverId != null) {
                     List<IMUserInfo> receivers = List.of(new IMUserInfo(senderId, selfOtherTerminals.get(i)));
-                    pushPrivateMessage(serverId, sender, receivers, false, message.getData());
+                    pushPrivateMessage(serverId, sender, receivers, false, message.getData(), eventId);
                 }
             }
         }
@@ -166,9 +176,14 @@ public class IMSender {
             result.setData(message.getData());
             listenerMulticaster.multicast(IMListenerType.PRIVATE_MESSAGE, List.of(result));
         }
+        return serverIds.stream().anyMatch(Objects::nonNull);
     }
 
     public <T> void sendGroupMessage(IMGroupMessage<T> message) {
+        dispatchGroup(message, null);
+    }
+
+    public <T> boolean dispatchGroup(IMGroupMessage<T> message, String eventId) {
         // 根据群聊每个成员所连的IM-server，进行分组
         List<Long> recvIds = message.getRecvIds();
         List<Integer> recvTerminals = message.getRecvTerminals();
@@ -224,7 +239,7 @@ public class IMSender {
             }
             // 逐个server发送
             for (Map.Entry<Integer, List<IMUserInfo>> entry : serverMap.entrySet()) {
-                pushGroupMessage(entry.getKey(), sender, entry.getValue(), message.getSendResult(), message.getData());
+                pushGroupMessage(entry.getKey(), sender, entry.getValue(), message.getSendResult(), message.getData(), eventId);
             }
         }
         // 推送给自己的其他终端
@@ -237,7 +252,7 @@ public class IMSender {
                 if (serverId != null) {
                     // 自己的消息不需要回推消息结果
                     List<IMUserInfo> receivers = List.of(new IMUserInfo(senderId, selfOtherTerminals.get(i)));
-                    pushGroupMessage(serverId, sender, receivers, false, message.getData());
+                    pushGroupMessage(serverId, sender, receivers, false, message.getData(), eventId);
                 }
             }
         }
@@ -249,6 +264,7 @@ public class IMSender {
             result.setData(message.getData());
             listenerMulticaster.multicast(IMListenerType.GROUP_MESSAGE, List.of(result));
         }
+        return serverIds.stream().anyMatch(Objects::nonNull);
     }
 
     public Map<Long, List<IMTerminalType>> getOnlineTerminal(List<Long> userIds) {
@@ -328,9 +344,9 @@ public class IMSender {
         }
     }
 
-    /** 封装私聊 {@link IMRecvInfo} 并入对应 IM-server 的 Redis 私聊队列 */
+    /** 封装私聊 {@link IMRecvInfo} 并入对应 IM-server 的私聊队列 */
     private <T> void pushPrivateMessage(Integer serverId, IMUserInfo sender, List<IMUserInfo> receivers,
-                                        Boolean sendResult, T data) {
+                                        Boolean sendResult, T data, String eventId) {
         IMRecvInfo recvInfo = new IMRecvInfo();
         recvInfo.setCmd(IMCmdType.PRIVATE_MESSAGE.code());
         recvInfo.setSender(sender);
@@ -338,13 +354,12 @@ public class IMSender {
         recvInfo.setServiceName(appName);
         recvInfo.setSendResult(sendResult);
         recvInfo.setData(data);
-        String queueKey = String.join(":", IMRedisKey.IM_MESSAGE_PRIVATE_QUEUE, serverId.toString());
-        redisMQTemplate.opsForList().rightPush(queueKey, recvInfo);
+        transport.publish(IMRedisKey.IM_MESSAGE_PRIVATE_QUEUE, serverId.toString(), recvInfo, eventId);
     }
 
-    /** 封装群聊 {@link IMRecvInfo} 并入对应 IM-server 的 Redis 群聊队列 */
+    /** 封装群聊 {@link IMRecvInfo} 并入对应 IM-server 的群聊队列 */
     private <T> void pushGroupMessage(Integer serverId, IMUserInfo sender, List<IMUserInfo> receivers,
-                                      Boolean sendResult, T data) {
+                                      Boolean sendResult, T data, String eventId) {
         IMRecvInfo recvInfo = new IMRecvInfo();
         recvInfo.setCmd(IMCmdType.GROUP_MESSAGE.code());
         recvInfo.setSender(sender);
@@ -352,8 +367,6 @@ public class IMSender {
         recvInfo.setServiceName(appName);
         recvInfo.setSendResult(sendResult);
         recvInfo.setData(data);
-        String queueKey = String.join(":", IMRedisKey.IM_MESSAGE_GROUP_QUEUE, serverId.toString());
-        // 推送至队列
-        redisMQTemplate.opsForList().rightPush(queueKey, recvInfo);
+        transport.publish(IMRedisKey.IM_MESSAGE_GROUP_QUEUE, serverId.toString(), recvInfo, eventId);
     }
 }

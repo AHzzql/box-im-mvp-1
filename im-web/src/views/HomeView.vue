@@ -92,6 +92,25 @@ import { previewContent, previewTip } from '@/utils/messageUtil';
 import { setTitleTip } from '@/utils/title';
 import tipAudioUrl from '@/assets/audio/tip.mp3';
 
+// 实时推送与离线补拉可能包含同一记录。先按会话串行检查本地库，再更新未读、摘要和提醒。
+const liveWrites = new Map<string, Promise<void>>();
+const receiveOnce = async (convKey: string, m: ChatMessage, apply: () => Promise<void>) => {
+  const previous = liveWrites.get(convKey) || Promise.resolve();
+  const write = previous.catch(() => undefined).then(async () => {
+    if (m.id && m.localId) {
+      const saved = await getDB().findMessageByLocalId(m.localId);
+      if (saved?.convKey === convKey && saved.id === m.id) return;
+    }
+    await apply();
+  });
+  liveWrites.set(convKey, write);
+  try {
+    await write;
+  } finally {
+    if (liveWrites.get(convKey) === write) liveWrites.delete(convKey);
+  }
+};
+
 const router = useRouter();
 const chatStore = useChatStore();
 const friendStore = useFriendStore();
@@ -482,7 +501,7 @@ const handlePrivateMessage = async (m: ChatMessage) => {
   }
   // 消息撤回
   if (m.type == MESSAGE_TYPE.RECALL) {
-    await chatStore.recallMessage(convKey, m as ChatMessage);
+    await receiveOnce(convKey, m, () => chatStore.recallMessage(convKey, m as ChatMessage));
     return;
   }
   // 新增好友
@@ -517,7 +536,7 @@ const handlePrivateMessage = async (m: ChatMessage) => {
   // 消息插入
   if (m.type != null && (isNormal(m.type) || isTip(m.type) || isAction(m.type))) {
     const friend = loadFriendInfo(friendId);
-    await insertPrivateMessage(friend, m);
+    await receiveOnce(convKey, m, () => insertPrivateMessage(friend, m));
   }
 };
 
@@ -545,7 +564,7 @@ const handleGroupMessage = async (m: ChatMessage) => {
   }
   // 消息撤回
   if (m.type == MESSAGE_TYPE.RECALL) {
-    await chatStore.recallMessage(convKey, m as ChatMessage);
+    await receiveOnce(convKey, m, () => chatStore.recallMessage(convKey, m as ChatMessage));
     return;
   }
   // 新增群
@@ -575,7 +594,7 @@ const handleGroupMessage = async (m: ChatMessage) => {
   // 插入群聊消息
   if (m.type != null && (isNormal(m.type) || isTip(m.type) || isAction(m.type))) {
     const group = loadGroupInfo(m.groupId!);
-    await insertGroupMessage(group, m);
+    await receiveOnce(convKey, m, () => insertGroupMessage(group, m));
   }
 };
 

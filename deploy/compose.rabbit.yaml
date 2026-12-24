@@ -1,0 +1,49 @@
+# 叠加在 compose.yaml 后；按通道成对切换，不能同时运行两种消费者。
+x-broker: &broker
+  SPRING_RABBITMQ_HOST: rabbitmq
+  SPRING_RABBITMQ_USERNAME: admin
+  SPRING_RABBITMQ_PASSWORD: ${BOXIM_MQ_PASSWORD:-123456}
+  SPRING_RABBITMQ_VIRTUALHOST: boxim
+  SPRING_RABBITMQ_PUBLISHERCONFIRMTYPE: correlated
+  SPRING_RABBITMQ_PUBLISHERRETURNS: "true"
+  SPRING_RABBITMQ_TEMPLATE_MANDATORY: "true"
+  SPRING_RABBITMQ_LISTENER_SIMPLE_PREFETCH: 1
+  SPRING_RABBITMQ_CONNECTIONTIMEOUT: 5s
+  BOXIM_RABBIT_PRIVATE: ${BOXIM_PRIVATE_RABBIT:-true}
+  BOXIM_RABBIT_GROUP: ${BOXIM_GROUP_RABBIT:-true}
+  BOXIM_RABBIT_SLOT: gw01
+  BOXIM_RABBIT_CLIENT: im-platform
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.4.2-management-alpine
+    hostname: rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: ${BOXIM_MQ_PASSWORD:-123456}
+      RABBITMQ_DEFAULT_VHOST: boxim
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "+S 2:2"
+    volumes: [rabbitmq-data:/var/lib/rabbitmq]
+    ports:
+      - "127.0.0.1:${BOXIM_AMQP_PORT:-15674}:5672"
+      - "127.0.0.1:${BOXIM_MANAGEMENT_PORT:-25674}:15672"
+    networks: [services, entry]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 6s
+      retries: 15
+      start_period: 25s
+
+  im-platform:
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+    environment: *broker
+  im-server:
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+    environment: *broker
+
+volumes:
+  rabbitmq-data: {}

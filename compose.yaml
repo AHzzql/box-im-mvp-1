@@ -117,8 +117,8 @@ services:
     ports: ["127.0.0.1:18084:80"]
     networks: [services, entry]
     depends_on:
-      im-platform: {condition: service_healthy}
-      im-server: {condition: service_healthy}
+      im-platform: {condition: service_healthy, restart: true}
+      im-server: {condition: service_healthy, restart: true}
     healthcheck:
       test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1/"]
       interval: 15s

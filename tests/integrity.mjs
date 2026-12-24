@@ -29,10 +29,17 @@ const tx = `
  INSERT INTO im_group_member(group_id,user_id,version) VALUES(@g,@a,1),(@g,@b,2);
  SET @conversation=CONCAT(@a,'_',@b);
  INSERT INTO im_private_message(conv_key,seq_no,send_id,recv_id,type,status) VALUES(@conversation,1,@a,@b,0,0);
+ SET @pm=LAST_INSERT_ID();
  INSERT INTO im_group_message(group_id,seq_no,send_id,type) VALUES(@g,1,@a,0),(@g,2,0,21);
+ SET @gm=LAST_INSERT_ID();
 `;
 assert.equal(sql(tx + 'SELECT COUNT(*) FROM im_group_message WHERE group_id=@g; ROLLBACK;'), '2');
 const checks = [
+  ['同发送者重复标识', 1062, "INSERT INTO im_send_request(sender_id,local_id,request_hash) VALUES(@a,'same',UNHEX(SHA2('a',256))),(@a,'same',UNHEX(SHA2('b',256)))"],
+  ['请求不能同时绑定私群消息', 3819, "INSERT INTO im_send_request(sender_id,local_id,request_hash,private_message_id,group_message_id) VALUES(@a,'both',UNHEX(SHA2('a',256)),@pm,@gm)"],
+  ['投递事件必须有消息', 3819, "INSERT INTO im_message_outbox(event_id,conversation_key,seq_no,payload) VALUES(UUID(),CONCAT('G:',@g),1,JSON_OBJECT())"],
+  ['投递引用不存在', 1452, "INSERT INTO im_message_outbox(event_id,conversation_key,seq_no,payload,group_message_id) VALUES(UUID(),CONCAT('G:',@g),1,JSON_OBJECT(),-1)"],
+  ['领取必须有租约', 3819, "INSERT INTO im_message_outbox(event_id,conversation_key,seq_no,payload,group_message_id,status) VALUES(UUID(),CONCAT('G:',@g),1,JSON_OBJECT(),@gm,'CLAIMED')"],
   ['重复成员', 1062, 'INSERT INTO im_group_member(group_id,user_id) VALUES(@g,@b)'],
   ['反向私聊重复序号', 1062, 'INSERT INTO im_private_message(conv_key,seq_no,send_id,recv_id,type,status) VALUES(@conversation,1,@b,@a,0,0)'],
   ['群内重复序号', 1062, 'INSERT INTO im_group_message(group_id,seq_no,send_id,type) VALUES(@g,2,@b,0)'],

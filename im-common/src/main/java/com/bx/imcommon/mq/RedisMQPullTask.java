@@ -36,12 +36,18 @@ public class RedisMQPullTask implements CommandLineRunner {
     @Autowired
     private RedisMQTemplate redisMQTemplate;
 
+    @Autowired
+    private ChatRoutes routes;
+
     @Override
     public void run(String... args) {
         consumers.forEach((consumer -> {
             // 注解参数
             RedisMQListener annotation = consumer.getClass().getAnnotation(RedisMQListener.class);
             String queue = annotation.queue();
+            if (routes.usesRabbit(queue)) {
+                return;
+            }
             int batchSize = annotation.batchSize();
             int period = annotation.period();
             // 获取泛型类型

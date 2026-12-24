@@ -90,6 +90,15 @@ public class IMClient {
     }
 
 
+    /** 供事务发件箱使用。返回值仅表示存在在线批次，不表示终端已收到。 */
+    public <T> boolean dispatchPrivate(IMPrivateMessage<T> message, String eventId) {
+        return imSender.dispatchPrivate(message, eventId);
+    }
+
+    public <T> boolean dispatchGroup(IMGroupMessage<T> message, String eventId) {
+        return imSender.dispatchGroup(message, eventId);
+    }
+
     /**
      * 批量发送私聊消息（发送结果通过MessageListener接收）
      *
