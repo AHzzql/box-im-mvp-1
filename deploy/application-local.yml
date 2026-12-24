@@ -1,0 +1,23 @@
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://mysql:3306/im_platform?useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai
+    username: boxim
+    password: ${BOXIM_DB_PASSWORD}
+
+storage:
+  platform: minio
+  endpoint: http://minio:9000
+  domain: http://127.0.0.1:18084
+  bucket-name: box-im
+  access-key: boxim-storage
+  secret-key: ${BOXIM_STORAGE_PASSWORD}
+  image-path: image
+  file-path: file
+  video-path: video
+  expire-in: 180
+
+webrtc:
+  max-channel: 9
+  # 本机浏览器直接协商媒体连接，不向外部 STUN 服务器发送请求。
+  iceServers: []

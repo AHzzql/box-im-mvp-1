@@ -11,4 +11,7 @@
 /im-web/node_modules/
 /im-web/dist/
 /im-uniapp/node_modules/
-/im-uniapp/package-lock.json
+/im-uniapp/dist/
+/im-web/*.tsbuildinfo
+/.env
+/.local/

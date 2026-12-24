@@ -723,4 +723,10 @@ page {
 	font-family: $font-family;
 }
 
+/* #ifdef H5 */
+/* 页面均使用自定义导航，不预取 uni-app 默认导航栏的外站阴影图。 */
+body::after {
+	animation-name: none !important;
+}
+/* #endif */
 </style>

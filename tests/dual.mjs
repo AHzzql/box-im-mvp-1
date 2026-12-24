@@ -1,0 +1,282 @@
+// 同脚本分别验证原版与业务裁剪版；不改写响应、客户端存储或推送连接。
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { setTimeout as wait } from 'node:timers/promises';
+import { root, register, send, add, password, sql } from './fixture.mjs';
+const { chromium } = createRequire(import.meta.url)('playwright');
+const [a, b, c] = await Promise.all(['Lin', 'Su', 'Lu'].map(register));
+
+await add(a, b);
+const checkpoint = async (path) => {
+  const all = await a.request(path);
+  const version = Math.max(...all.map((row) => row.version));
+  assert.ok(version > 0, path);
+  const query = () => a.request(path + '?version=' + version);
+  assert.deepEqual(await query(), []);
+  return query;
+};
+const changedFriends = await checkpoint('/friend/list');
+await add(a, c);
+assert.equal((await changedFriends()).length, 1);
+await c.request('/group/new', { userIds: [a.id] });
+const changedGroups = await checkpoint('/group/list');
+const room = await a.request('/group/new', { userIds: [b.id] });
+const groupId = room.id;
+const changedMembers = await checkpoint('/group/members/' + groupId);
+await a.request('/group/invite', { groupId, friendIds: [c.id] });
+assert.deepEqual(
+  (await changedMembers()).map((m) => m.userId),
+  [c.id]
+);
+const delta = (await changedGroups()).map((g) => g.id);
+const reference = process.argv.includes('--reference');
+assert.deepEqual(delta, reference ? [] : [groupId]);
+assert.equal(Number(room.version) > 0, !reference);
+console.log('PASS 好友、群成员版本增量；已入其他群再建群：群主版本', room.version, '本轮群列表增量', delta.length);
+
+const first = await send(a, { recvId: b.id }, '原版消息');
+const status = (id) => sql('SELECT status FROM im_private_message WHERE id=' + Number(id));
+assert.equal(status(first.id), '0');
+const batch = await b.request('/message/private/loadOfflineMessage?minId=0');
+assert.ok(batch.some((m) => m.id === first.id));
+assert.equal(status(first.id), '1');
+const initial = await send(a, { groupId }, '小组集合');
+const early = await b.request('/message/group/loadOfflineMessage?minId=0');
+const earlyHistory = await b.request('/message/group/history', { groupId, seqNos: [initial.seqNo] });
+const visibility = [early, earlyHistory].map((list) => list.some((row) => row.id === initial.id));
+console.log('建群后首条文本：受邀成员补拉/按序号历史', visibility);
+if (!reference) assert.deepEqual(visibility, [true, true]);
+console.log('PASS 私聊未送达 → 离线补拉后送达');
+
+const upload = async (image) => {
+  const bytes = image ? readFileSync(new URL('../im-web/public/logo.png', import.meta.url)) : Buffer.from('讨论要点');
+  const form = new FormData();
+  form.set('file', new Blob([bytes], { type: image ? 'image/png' : 'text/plain' }), image ? '盒子.png' : '提纲.txt');
+  const data = await a.request(image ? '/image/upload?isPermanent=false' : '/file/upload', form);
+  const url = image ? data.originUrl : data;
+  assert.equal(new URL(url).origin, root);
+  const res = await fetch(url, { redirect: 'error' });
+  assert.deepEqual(Buffer.from(await res.arrayBuffer()), bytes);
+  return image ? data : { url, name: '提纲.txt', size: bytes.length };
+};
+for (const type of [1, 2]) {
+  const m = await send(a, { recvId: b.id }, JSON.stringify(await upload(type === 1)), type);
+  const history = await b.request('/message/private/history', { friendId: a.id, seqNos: [m.seqNo] });
+  assert.equal(history[0].content, m.content);
+}
+console.log('PASS 本地图片与文件上传、消息落库、按序号查询、下载字节一致');
+
+const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome', headless: true });
+const clients = [];
+const errors = [];
+async function login(user, phone = false) {
+  const ctx = await browser.newContext({
+    viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    locale: 'zh-CN',
+    hasTouch: phone,
+    isMobile: phone
+  });
+  const page = await ctx.newPage();
+  const paths = [];
+  const client = { page, paths, phone, user };
+  clients.push(client);
+  page.setDefaultTimeout(14000);
+  await ctx.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === root || ['blob:', 'data:'].includes(url.protocol)) return route.continue();
+    errors.push('外部请求 ' + url.origin + url.pathname);
+    return route.abort();
+  });
+  page.on('pageerror', (e) => {
+    console.log('页面异常', phone, e.stack || e.message);
+    errors.push(e.message);
+  });
+  page.on('console', (m) => {
+    if (m.type() === 'error') console.log('错误', m.text().slice(0, 122));
+  });
+  await page.addInitScript(() =>
+    window.addEventListener('unhandledrejection', (e) => console.error('rejected', e.reason?.errMsg || e.reason?.message || String(e.reason)))
+  );
+  page.on('websocket', (ws) => {
+    if (ws.url() !== root.replace('http:', 'ws:') + '/im') errors.push('非本机连接');
+  });
+  page.on('response', (r) => {
+    const url = new URL(r.url());
+    if (url.pathname.startsWith('/api/')) paths.push(url.pathname + url.search);
+    if (r.status() >= 400) errors.push(url.pathname + ' ' + r.status());
+  });
+  await page.goto(root + (phone ? '/h5/' : '/'));
+  const fields = page.locator(phone ? '.login input' : '.el-form input:visible');
+  await fields.nth(0).fill(user.userName);
+  await fields.nth(1).fill(password);
+  const submit = page.locator('.submit-btn');
+  if (phone) await submit.tap();
+  else await submit.click();
+  await page.locator('.chat-item').first().waitFor();
+  return client;
+}
+async function openChat({ page, phone }, name) {
+  const row = page
+    .locator('.chat-item')
+    .filter({ has: page.getByText(name, { exact: true }) })
+    .first();
+  if (phone) await row.locator('.mask').tap();
+  else await row.click();
+  await page.locator(phone ? '.ql-editor' : '.edit-container').waitFor();
+}
+async function post({ page, phone }, text) {
+  const editor = page.locator(phone ? '.ql-editor' : '.edit-container');
+  await editor.fill(text);
+  if (phone) await page.locator('.btn-send').tap();
+  else await editor.press('Enter');
+}
+const seen = (client, text) =>
+  client.page
+    .locator(client.phone ? '.chat-wrap' : '.im-chat-scroll')
+    .getByText(text, { exact: true })
+    .first()
+    .waitFor();
+async function records({ page, user, phone }) {
+  return page.evaluate(
+    async (name) => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open(name);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        return await Promise.all(
+          ['friends', 'groups', 'messages'].map(
+            (store) =>
+              new Promise((resolve, reject) => {
+                const request = db.transaction(store).objectStore(store).getAll();
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+              })
+          )
+        );
+      } finally {
+        db.close();
+      }
+    },
+    (phone ? 'im-app-' : 'im-web-') + user.id
+  );
+}
+try {
+  const web = await login(a);
+  const mobile = await login(a, true);
+  const peer = await login(b);
+  const live = await send(c, { recvId: a.id }, '在线检查');
+  for (let n = 0; n < 18 && status(live.id) === '0'; n++) await wait(300);
+  assert.equal(status(live.id), '1');
+  console.log('PASS 接收方在线、未打开会话，原版监听器回写送达');
+  await Promise.all([openChat(web, b.nickName), openChat(mobile, b.nickName), openChat(peer, a.nickName)]);
+  await post(web, '电脑发送');
+  await Promise.all([seen(peer, '电脑发送'), seen(mobile, '电脑发送')]);
+  await post(mobile, '手机发送');
+  await Promise.all([seen(web, '手机发送'), seen(peer, '手机发送')]);
+  await post(peer, '对方回复');
+  await Promise.all([seen(web, '对方回复'), seen(mobile, '对方回复')]);
+  for (const client of [web, mobile]) {
+    const [friends, groups, messages] = await records(client);
+    assert.equal(friends.length, 2);
+    assert.equal(groups.length, 2);
+    const rows = messages.filter((m) => ['电脑发送', '手机发送', '对方回复'].includes(m.content));
+    assert.equal(rows.length, 3);
+    assert.equal(new Set(rows.map((r) => r.seqNo)).size, 3);
+  }
+  console.log('PASS 同账号双端、双向私聊、回推、双端本地库及消息去重');
+  const update = await send(a, { groupId }, '继续讨论');
+  await Promise.all(
+    [web, mobile, peer].map(async (client) => {
+      const loaded = await records(client);
+      assert.ok(loaded[1].some((g) => g.id === update.groupId));
+    })
+  );
+  await mobile.page.goBack();
+  const name = room.showGroupName || room.name;
+  await Promise.all([openChat(web, name), openChat(mobile, name), openChat(peer, name)]);
+  await post(mobile, '手机群聊');
+  await Promise.all([seen(web, '手机群聊'), seen(peer, '手机群聊')]);
+  await post(web, '电脑群聊');
+  await Promise.all([seen(mobile, '电脑群聊'), seen(peer, '电脑群聊')]);
+  console.log('PASS 双端群聊');
+  for (const client of [web, mobile]) {
+    const context = client.page.context();
+    const online = async () => (await b.request('/user/terminal/online?userIds=' + a.id)).some((row) => row.terminals.includes(Number(client.phone)));
+    assert.ok(await online());
+    await client.page.close();
+    for (let n = 0; n < 50 && (await online()); n++) await wait(100);
+    assert.ok(!(await online()), '测试终端已断开');
+    const message = await send(b, { recvId: a.id }, '离线恢复' + Number(client.phone));
+    const page = await context.newPage();
+    const requests = [];
+    clients.push({ ...client, page, paths: requests });
+    page.on('request', (r) => requests.push(r.url()));
+    await page.goto(root + (client.phone ? '/h5/' : '/'));
+    await page.locator('.chat-item').filter({ hasText: message.content }).first().waitFor({ timeout: 14000 });
+    for (const part of ['friend/list', 'group/list', 'message/private/loadOfflineMessage']) {
+      const url = requests.find((url) => url.startsWith(root + '/api/' + part + '?'));
+      assert.ok(url && Number(new URL(url).searchParams.get(part.includes('message') ? 'minId' : 'version')) > 0, part);
+    }
+    await page.close();
+  }
+  console.log('PASS 两端关闭页面重开，持久化版本及增量游标均非零，离线消息可见');
+
+  if (process.argv.includes('--large')) {
+    // 老会话末条由原版发送链路写入 Redis，不能只用批量插表代替。
+    const low = (await a.request('/group/list')).find((g) => g.id !== groupId);
+    await send(c, { recvId: a.id }, '低频私聊前条');
+    const quiet = await send(c, { recvId: a.id }, '低频私聊末条');
+    await send(c, { groupId: low.id }, '低频群前条');
+    const quietGroup = await send(c, { groupId: low.id }, '低频群末条');
+    const pair = [a.id, b.id].sort((x, y) => x - y).join('_');
+    // 只向本轮独有的两条测试会话追加历史，之后不再调用这些会话的发号接口。
+    sql(`CREATE TEMPORARY TABLE batch(n INT PRIMARY KEY);
+       INSERT INTO batch WITH RECURSIVE nums(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM nums WHERE n<100)
+       SELECT x.n*101+y.n+1 FROM nums x CROSS JOIN nums y WHERE x.n*101+y.n<10012;
+       SET @p=(SELECT MAX(seq_no) FROM im_private_message WHERE conv_key='${pair}');
+       SET @g=(SELECT MAX(seq_no) FROM im_group_message WHERE group_id=${groupId});
+       INSERT INTO im_private_message(local_id,seq_no,send_id,recv_id,conv_key,content,type,status)
+       SELECT CONCAT('priv',n),@p+n,${b.id},${a.id},'${pair}',CONCAT('私批次',n),0,0 FROM batch ORDER BY n;
+       INSERT INTO im_group_message(local_id,seq_no,send_id,group_id,content,type)
+       SELECT CONCAT('grp',n),@g+n,${b.id},${groupId},CONCAT('群批次',n),0 FROM batch ORDER BY n;`);
+    for (const [kind, last, prefix] of [
+      ['private', quiet, '私批次'],
+      ['group', quietGroup, '群批次']
+    ]) {
+      const page = await a.request('/message/' + kind + '/loadOfflineMessage?minId=0');
+      assert.equal(page.length, 10001);
+      const hot = page.filter((m) => m.content.startsWith(prefix));
+      assert.equal(hot.length, 10000);
+      assert.equal(hot[0].content, prefix + '13');
+      assert.equal(hot.at(-1).content, prefix + '10012');
+      assert.equal(page.filter((m) => m.id === last.id).length, 1);
+      console.log('PASS', kind, '最新 10000 条 + 低频会话 1 条末消息');
+    }
+    for (const phone of [false, true]) {
+      const fresh = await login(a, phone);
+      await fresh.page.locator('.chat-item').filter({ hasText: '低频私聊末条' }).first().waitFor({ timeout: 45000 });
+      const [, , rows] = await records(fresh);
+      assert.equal(rows.filter((m) => m.content === '低频私聊前条').length, 0);
+      for (const prefix of ['私批次', '群批次']) assert.equal(rows.filter((m) => m.content?.startsWith(prefix)).length, 10000);
+      const count = () => fresh.paths.filter((p) => p.startsWith('/api/message/private/history')).length;
+      const before = count();
+      await openChat(fresh, c.nickName);
+      await seen(fresh, '低频私聊前条');
+      assert.ok(count() > before);
+      console.log('PASS', phone ? '手机' : '电脑', '两类消息各入库 10000 条，打开低频会话按需取回前条');
+      await fresh.page.close();
+    }
+  }
+  assert.deepEqual(errors, []);
+} catch (error) {
+  console.log(errors.slice(0, 5));
+  for (const { page, paths, phone } of clients) {
+    if (!page.isClosed()) console.log(phone ? '手机' : '电脑', page.url(), paths.slice(-4), (await page.locator('body').innerText()).slice(-120));
+  }
+  throw error;
+} finally {
+  await browser.close();
+}

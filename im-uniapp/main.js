@@ -21,6 +21,9 @@ import { initDB, getDB } from '@/db/index.js';
 import * as recorder from './common/recorder-h5';
 import ImageResize from "quill-image-resize-mp";
 import Quill from "quill";
+import hljs from "highlight.js";
+// 保持编辑器依赖在本地构建中，不走外部动态加载。
+window.hljs = hljs;
 // 以下组件用于兼容部分手机聊天边框无法输入的问题
 window.Quill = Quill;
 window.ImageResize = { default: ImageResize };

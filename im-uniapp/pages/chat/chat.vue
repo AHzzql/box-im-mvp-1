@@ -200,6 +200,12 @@ export default {
 			return items;
 		},
 		refreshUnreadBadge() {
+			// #ifdef H5
+			// 非底部导航页无法设置角标，返回消息页时由 onShow 再刷新。
+			const pages = getCurrentPages();
+			const route = pages[pages.length - 1]?.route;
+			if (!['pages/chat/chat', 'pages/friend/friend', 'pages/group/group', 'pages/mine/mine'].includes(route)) return;
+			// #endif
 			if (this.unreadCount > 0) {
 				uni.setTabBarBadge({
 					index: 0,
