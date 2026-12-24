@@ -57,7 +57,7 @@ export default {
 				} else if (cmd == 4) {
 					if (chatStore.loading) {
 						// 如果正在拉取离线消息，先存入缓存区，等待消息拉取完成再处理，防止消息乱序
-						this.privateMessagesBuffer.push(msgInfo);
+						this.groupMessagesBuffer.push(msgInfo);
 					} else {
 						// 插入群聊消息
 						this.handleGroupMessage(msgInfo);

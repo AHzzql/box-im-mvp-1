@@ -23,6 +23,11 @@ await c.request('/group/new', { userIds: [a.id] });
 const changedGroups = await checkpoint('/group/list');
 const room = await a.request('/group/new', { userIds: [b.id] });
 const groupId = room.id;
+// 第三人还未获邀；这里检查原版现有的三条业务权限判断。
+await assert.rejects(send(b, { recvId: c.id }, '私聊权限检查'), /不是对方好友/);
+await assert.rejects(send(c, { groupId }, '群聊权限检查'), /不在群聊/);
+await assert.rejects(c.request('/message/group/history', { groupId, seqNos: [1] }), /不在群聊/);
+console.log('PASS 非好友不能私聊，非成员不能发送或查询群消息');
 const changedMembers = await checkpoint('/group/members/' + groupId);
 await a.request('/group/invite', { groupId, friendIds: [c.id] });
 assert.deepEqual(
@@ -259,13 +264,19 @@ try {
       const fresh = await login(a, phone);
       await fresh.page.locator('.chat-item').filter({ hasText: '低频私聊末条' }).first().waitFor({ timeout: 45000 });
       const [, , rows] = await records(fresh);
-      assert.equal(rows.filter((m) => m.content === '低频私聊前条').length, 0);
       for (const prefix of ['私批次', '群批次']) assert.equal(rows.filter((m) => m.content?.startsWith(prefix)).length, 10000);
-      const count = () => fresh.paths.filter((p) => p.startsWith('/api/message/private/history')).length;
-      const before = count();
-      await openChat(fresh, c.nickName);
-      await seen(fresh, '低频私聊前条');
-      assert.ok(count() > before);
+      for (const [kind, title, prev] of [
+        ['private', c.nickName, '低频私聊前条'],
+        ['group', low.showGroupName || low.name, '低频群前条']
+      ]) {
+        assert.ok(!rows.some((m) => m.content === prev));
+        const count = () => fresh.paths.filter((p) => p.startsWith('/api/message/' + kind + '/history')).length;
+        const before = count();
+        await openChat(fresh, title);
+        await seen(fresh, prev);
+        assert.ok(count() > before);
+        if (phone) await fresh.page.goBack();
+      }
       console.log('PASS', phone ? '手机' : '电脑', '两类消息各入库 10000 条，打开低频会话按需取回前条');
       await fresh.page.close();
     }
