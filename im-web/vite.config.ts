@@ -22,9 +22,8 @@ export default defineConfig({
     host: true,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8888',
-        changeOrigin: true,
-        rewrite: (path: string) => path.replace(/^\/api/, '')
+        target: 'http://127.0.0.1:18084',
+        changeOrigin: true
       }
     }
   }

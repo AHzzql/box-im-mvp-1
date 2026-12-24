@@ -17,6 +17,7 @@ docker compose ps
 
 - [电脑端](http://127.0.0.1:18084/) 和 [手机网页端](http://127.0.0.1:18084/h5/) 共用 Nginx 的 `/api/`、`/im` 与 `/box-im/`，不转发到官方演示站。
 - 宿主机映射只绑定 `127.0.0.1`：MySQL 13309（库 `im_platform`），Redis 16381，MinIO 19092 / [控制台 19093](http://127.0.0.1:19093/)，业务服务 18890，WebSocket 18880。映射与 Redis 命名用户配置在 [compose.override.yaml](compose.override.yaml)。本机登录资料在未入库的 `.local/本机账号.md`。新机器空卷不预设演示用户；可从客户端注册。
+- 电脑端开发调试：运行 `npm.cmd --prefix im-web ci` 和 `npm.cmd --prefix im-web run dev -- --host 127.0.0.1`。Vite 保留 `/api` 前缀代理到 18084，推送走 `ws://127.0.0.1:18084/im`。已用临时开发端口验证登录、群聊摘要及实际推送连接，生产构建通过。
 - 原生资源：Node.js 24 下依次运行 `npm.cmd --prefix im-uniapp ci --legacy-peer-deps --ignore-scripts`、`npm.cmd --prefix im-uniapp run build:app`，产物在 `im-uniapp/dist/build/app`。原生配置指向回环地址；安卓真机调试应将设备 18084 反向转发至电脑 18084。手机网页端与原生端属于同一终端类型。
 - [03-integrity.sql](db/03-integrity.sql) 在原版建表和词库脚本之后执行，仅适用于这个分支的新卷。非空卷不会自动运行初始化脚本。未提供针对用户历史库的原地升级或回填；保留旧环境是回退路径。不要把这个脚本反复执行在旧库上。
 
