@@ -1,5 +1,24 @@
 # 仅与 -f compose.yaml -p boxim-mvp-1-check 使用；不合并宿主机管理端口。
 services:
+  transaction-check:
+    profiles: [check]
+    image: boxim-mvp-1-check/transaction:local
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: deploy/Backend.Dockerfile
+      target: transaction-check
+    networks: [services]
+    environment:
+      CHECK_PROJECT: ${COMPOSE_PROJECT_NAME}
+      SPRING_PROFILES_ACTIVE: local
+      SPRING_DATA_REDIS_HOST: redis
+      JAVA_TOOL_OPTIONS: -Xmx384m -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8
+      BOXIM_DB_PASSWORD: ${BOXIM_DB_PASSWORD:?missing .env}
+      BOXIM_STORAGE_PASSWORD: ${BOXIM_STORAGE_PASSWORD:?missing .env}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./deploy/application-local.yml:/check/config/application-local.yml:ro
   web:
     image: boxim-mvp-1-check/web:local
     ports: !override ["127.0.0.1:18085:80"]
