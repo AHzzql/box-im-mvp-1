@@ -22,11 +22,16 @@ import java.util.concurrent.TimeoutException;
 public class RabbitTransport implements MessageTransport {
     private final RabbitTemplate rabbit;
     private final RedisMQTemplate redis;
+    private final SystemReceipts systemReceipts;
 
     @Override
     public void publish(String prefix, String target, Object payload, String eventId) {
-        boolean group = IMRedisKey.IM_MESSAGE_GROUP_QUEUE.equals(prefix) || IMRedisKey.IM_RESULT_GROUP_QUEUE.equals(prefix);
-        String kind = group ? "group." : "private.";
+        String kind = switch (prefix) {
+            case IMRedisKey.IM_MESSAGE_PRIVATE_QUEUE, IMRedisKey.IM_RESULT_PRIVATE_QUEUE -> "private.";
+            case IMRedisKey.IM_MESSAGE_GROUP_QUEUE, IMRedisKey.IM_RESULT_GROUP_QUEUE -> "group.";
+            case IMRedisKey.IM_MESSAGE_SYSTEM_QUEUE, IMRedisKey.IM_RESULT_SYSTEM_QUEUE -> "system.";
+            default -> throw new IllegalArgumentException("未配置消息通道: " + prefix);
+        };
         String id = eventId == null ? UUID.randomUUID().toString() : eventId;
         String exchange;
         String route;
@@ -38,8 +43,13 @@ public class RabbitTransport implements MessageTransport {
             }
             exchange = ChatRoutes.PUSH;
             route = "im.push." + kind + slot;
-            IMUserInfo first = push.getReceivers().get(0);
-            id += ":" + route + ":" + first.getId() + ":" + first.getTerminal();
+            if (IMRedisKey.IM_MESSAGE_SYSTEM_QUEUE.equals(prefix)) {
+                // 重试可能重新分组，不能用首个接收者或旧网关槽标识整个系统事件。
+                id = systemReceipts.bind(id, push);
+            } else {
+                IMUserInfo first = push.getReceivers().get(0);
+                id += ":" + route + ":" + first.getId() + ":" + first.getTerminal();
+            }
         } else {
             exchange = ChatRoutes.RESULT;
             route = "im.result." + kind + target;

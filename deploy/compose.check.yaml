@@ -1,4 +1,7 @@
 # 仅与 -f compose.yaml -p boxim-mvp-1-check 使用；不合并宿主机管理端口。
+# 上游 logback.xml 没有 local 配置。检查栈需要观察真实监听器的结果和异常。
+x-check-logging: &check-logging ./deploy/logback-check.xml:/check/logback.xml:ro
+
 services:
   transaction-check:
     profiles: [check]
@@ -10,6 +13,7 @@ services:
       target: transaction-check
     networks: [services]
     environment:
+      LOGGING_CONFIG: file:/check/logback.xml
       CHECK_PROJECT: ${COMPOSE_PROJECT_NAME}
       SPRING_PROFILES_ACTIVE: local
       SPRING_DATA_REDIS_HOST: redis
@@ -18,6 +22,7 @@ services:
       BOXIM_STORAGE_PASSWORD: ${BOXIM_STORAGE_PASSWORD:?missing .env}
       TZ: Asia/Shanghai
     volumes:
+      - *check-logging
       - ./deploy/application-local.yml:/check/config/application-local.yml:ro
   web:
     image: boxim-mvp-1-check/web:local
@@ -27,7 +32,12 @@ services:
         VITE_APP_WS_URL: ws://127.0.0.1:18085/im
   im-platform:
     image: boxim-mvp-1-check/backend:local
+    volumes: [*check-logging]
     environment:
+      LOGGING_CONFIG: file:/check/logback.xml
       STORAGE_DOMAIN: http://127.0.0.1:18085
   im-server:
+    volumes: [*check-logging]
+    environment:
+      LOGGING_CONFIG: file:/check/logback.xml
     image: boxim-mvp-1-check/backend:local

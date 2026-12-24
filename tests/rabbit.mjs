@@ -2,35 +2,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
-import { checkBroker } from './mysql.mjs';
-import { root, add, register, password, call, sql } from './fixture.mjs';
+import { add, register, sql } from './fixture.mjs';
+import { monitor, queues, checkQueue, sockets, listen } from './broker.mjs';
 
-checkBroker();
-const monitor = async path => {
-  const auth = Buffer.from('admin:' + (process.env.BOXIM_MQ_PASSWORD || '123456')).toString('base64');
-  const res = await fetch('http://127.0.0.1:25675/api/' + path, {
-    headers: { Authorization: 'Basic ' + auth }, redirect: 'error', signal: AbortSignal.timeout(5000)
-  });
-  assert.equal(res.status,200);
-  return res.json();
-};
 const names = ['private','group'].flatMap(k=>['im.push.'+k+'.gw01','im.result.'+k+'.im-platform']);
-const queues = async () => Object.fromEntries((await monitor('queues/boxim')).map(q=>[q.name,q]));
 const start = await queues();
 const consumers = await monitor('consumers/boxim');
-for(const name of names) {
-  const q=start[name];
-  assert.equal(q.type,'quorum');
-  assert.ok(q.durable && q.arguments['x-single-active-consumer']);
-  assert.equal(q.arguments['x-delivery-limit'],5);
-  assert.equal(q.arguments['x-overflow'],'reject-publish');
-  assert.equal(q.arguments['x-dead-letter-strategy'],'at-least-once');
-  assert.equal(q.arguments['x-dead-letter-routing-key'], name);
-  assert.ok(start[name+'.dead'].durable);
-  const active=consumers.filter(c=>c.queue.name===name && c.active);
-  assert.equal(active.length,1);
-  assert.ok(active[0].ack_required && active[0].prefetch_count===1);
-}
+for(const name of names) checkQueue(start,consumers,name);
 const channels=(await monitor('channels')).filter(c=>c.vhost==='boxim');
 assert.ok(channels.length>=2 && channels.every(c=>c.confirm));
 console.log('PASS 私群四条主队列和各自的隔离队列、持久化仲裁、单活、手动确认、预取 1、发布确认');
@@ -39,24 +17,6 @@ const [a,b,c]=await Promise.all(['MqA','MqB','MqC'].map(register));
 await add(a,b);
 await add(a,c);
 const {id:groupId}=await a.request('/group/new',{userIds:[b.id,c.id]});
-const sockets=[];
-async function listen(user) {
-  const {accessToken}=await call('/login',{userName:user.userName,password,terminal:0});
-  const ws=new WebSocket(root.replace('http:', 'ws:')+'/im');
-  sockets.push(ws);
-  const received=[];
-  await new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>reject(Error('等待登录超时')),8000);
-    ws.onopen=()=>ws.send(JSON.stringify({cmd:0,data:{accessToken,devId:randomUUID()}}));
-    ws.onerror=()=>reject(Error('推送连接异常'));
-    ws.onmessage=({data})=>{
-      const frame=JSON.parse(data);
-      if(frame.cmd===0){clearTimeout(timer);resolve();}
-      if((frame.cmd===3 || frame.cmd===4) && frame.data.type===0) received.push(frame.data);
-    };
-  });
-  return received;
-}
 try {
   const [first,second]=await Promise.all([listen(b),listen(c)]);
   const count=10;

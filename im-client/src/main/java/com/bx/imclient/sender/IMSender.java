@@ -55,6 +55,7 @@ public class IMSender {
                 offLineUsers.add(entry.getValue());
             }
         }
+        String eventId = message.getEventId() == null ? UUID.randomUUID().toString() : message.getEventId();
         // 逐个server发送
         for (Map.Entry<Integer, List<IMUserInfo>> entry : serverMap.entrySet()) {
             IMRecvInfo recvInfo = new IMRecvInfo();
@@ -64,8 +65,7 @@ public class IMSender {
             recvInfo.setSendResult(message.getSendResult());
             recvInfo.setData(message.getData());
             // 推送至队列
-            String key = String.join(":", IMRedisKey.IM_MESSAGE_SYSTEM_QUEUE, entry.getKey().toString());
-            redisMQTemplate.opsForList().rightPush(key, recvInfo);
+            transport.publish(IMRedisKey.IM_MESSAGE_SYSTEM_QUEUE, entry.getKey().toString(), recvInfo, eventId);
         }
         // 对离线用户回复消息状态
         if (message.getSendResult() && !offLineUsers.isEmpty()) {

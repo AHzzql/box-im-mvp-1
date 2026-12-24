@@ -6,6 +6,8 @@ import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 import java.lang.reflect.ParameterizedType;
@@ -39,6 +41,14 @@ public class RedisMQPullTask implements CommandLineRunner {
     @Autowired
     private ChatRoutes routes;
 
+    private volatile boolean stopping;
+
+    // 停止领取新批次；共享线程池中已排期的轮询可能晚于 Redis 连接关闭才执行。
+    @EventListener(ContextClosedEvent.class)
+    public void stopPolling() {
+        stopping = true;
+    }
+
     @Override
     public void run(String... args) {
         consumers.forEach((consumer -> {
@@ -56,6 +66,7 @@ public class RedisMQPullTask implements CommandLineRunner {
             EXECUTOR.execute(new Runnable() {
                 @Override
                 public void run() {
+                    if (stopping || EXECUTOR.isShutdown()) return;
                     List<Object> datas = new LinkedList<>();
                     try {
                         if (consumer.isReady()) {
@@ -77,11 +88,11 @@ public class RedisMQPullTask implements CommandLineRunner {
                     } catch (Exception e) {
                         log.error("数据消费异常,队列:{}", queue, e);
                         // 出现异常，10s后再重新尝试消费
-                        EXECUTOR.schedule(this, 10, TimeUnit.SECONDS);
+                        if (!stopping) EXECUTOR.schedule(this, 10, TimeUnit.SECONDS);
                         return;
                     }
                     // 继续消费数据
-                    if (!EXECUTOR.isShutdown()) {
+                    if (!stopping && !EXECUTOR.isShutdown()) {
                         if (datas.size() < batchSize) {
                             // 数据已经消费完，等待下一个周期继续拉取
                             EXECUTOR.schedule(this, period, TimeUnit.MILLISECONDS);

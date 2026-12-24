@@ -39,7 +39,9 @@ const client = 'im-client/src/main/java/com/bx/imclient/';
 const server = 'im-server/src/main/java/com/bx/imserver/';
 const mq = 'im-common/src/main/java/com/bx/imcommon/mq/';
 const sender = client + 'sender/IMSender.java';
+const system = 'im-common/src/main/java/com/bx/imcommon/model/IMSystemMessage.java';
 const transportPaths = new Set([
+  system, mq+'SystemReceipts.java', server+'netty/processor/SystemMessageProcessor.java',
   'im-common/pom.xml', client + 'IMClient.java', sender, client + 'task/RabbitResultConsumer.java',
   server + 'task/RabbitPushConsumer.java', ...['Private','Group'].map(k=>server+'netty/processor/'+k+'MessageProcessor.java'),
   ...['RedisMQPullTask','ChatRoutes','MessageTransport','RedisListTransport','ChatTransport','RabbitDelivery',
@@ -48,11 +50,37 @@ const transportPaths = new Set([
 const changed = git('-c','core.safecrlf=false','diff','--name-only',baseline,'--',...paths).trim().split('\n');
 assert.deepEqual(changed.filter(p=>p && !transportPaths.has(p)), [], '核心目录有未授权改动');
 assert.equal(read(mq+'RedisMQPullTask.java')
+  .replace("import org.springframework.context.event.ContextClosedEvent;\nimport org.springframework.context.event.EventListener;\n",'')
+  .replace("    private volatile boolean stopping;\n\n    // 停止领取新批次；共享线程池中已排期的轮询可能晚于 Redis 连接关闭才执行。\n    @EventListener(ContextClosedEvent.class)\n    public void stopPolling() {\n        stopping = true;\n    }\n\n",'')
+  .replace("                    if (stopping || EXECUTOR.isShutdown()) return;\n",'')
+  .replace('if (!stopping && !EXECUTOR.isShutdown())', 'if (!EXECUTOR.isShutdown())')
+  .replace('if (!stopping) EXECUTOR.schedule(this, 10, TimeUnit.SECONDS);', 'EXECUTOR.schedule(this, 10, TimeUnit.SECONDS);')
   .replace('    @Autowired\n    private ChatRoutes routes;\n\n','')
   .replace('            if (routes.usesRabbit(queue)) {\n                return;\n            }\n',''),
   upstream(mq+'RedisMQPullTask.java'));
 assert.equal(read(client+'IMClient.java').replace(/    \/\*\* 供事务发件箱使用[^\n]+\n[\s\S]*?\n    }\n\n(?=    \/\*\*\n     \* 批量发送私聊消息)/,''),upstream(client+'IMClient.java'));
-same(sender,'public <T> void sendSystemMessage','public <T> void sendPrivateMessage');
+// 系统推送只允许增加事件标识和切换出队/入队，原接收者分组、离线回调与异步分类不得变化。
+assert.equal(read(system)
+  .replace('显式接收者id列表。开源版按列表查询在线路由，空列表不会广播。','接收者id列表，为空表示向所有在线用户广播')
+  .replace(/    \/\*\*\n     \* RabbitMQ 下同一系统事件[^\n]+\n     \* [^\n]+\n     \*\/\n    private String eventId;\n\n/,''),upstream(system));
+const systemSend = source => block(source,'public <T> void sendSystemMessage','public <T> void sendPrivateMessage');
+assert.equal(systemSend(read(sender))
+  .replace('        String eventId = message.getEventId() == null ? UUID.randomUUID().toString() : message.getEventId();\n','')
+  .replace('transport.publish(IMRedisKey.IM_MESSAGE_SYSTEM_QUEUE, entry.getKey().toString(), recvInfo, eventId);',
+    'String key = String.join(":", IMRedisKey.IM_MESSAGE_SYSTEM_QUEUE, entry.getKey().toString());\n            redisMQTemplate.opsForList().rightPush(key, recvInfo);'),
+  systemSend(upstream(sender)));
+const systemProcessor = server+'netty/processor/SystemMessageProcessor.java';
+assert.equal(block(read(systemProcessor),'log.info("接收到系统消息','        return CompletableFuture.allOf('),
+  block(upstream(systemProcessor),'log.info("接收到系统消息','        sendResult(recvInfo, noChannelReceivers'));
+same(systemProcessor,'for (PushTask task : pushTasks) {','        loopFinished.set(true);');
+same(systemProcessor,'IMBatchSendResult<Object> result =','                result.setData(recvInfo.getData());');
+assert.ok(read(systemProcessor).includes('transport.publish(IMRedisKey.IM_RESULT_SYSTEM_QUEUE'));
+assert.equal(read(platform+'task/consumer/UserBannedConsumerTask.java'),upstream(platform+'task/consumer/UserBannedConsumerTask.java'));
+for(const name of ['GroupBannedConsumerTask','GroupUnbanConsumerTask']) {
+  const file=platform+'task/consumer/'+name+'.java';
+  assert.equal(read(file),git('show','ae001e75:'+file),'保留群管理命令原入口、提示消息和事务发件箱');
+}
+console.log('PASS 系统消息分组、离线结果、通道写入和异步分类与原版一致；保留上下线、强退、封禁链路');
 same(sender,'public Map<Long, List<IMTerminalType>> getOnlineTerminal','    /** 封装私聊');
 for(const kind of ['Private','Group']) {
   const processor = server+'netty/processor/'+kind+'MessageProcessor.java';
@@ -118,6 +146,8 @@ const chat = web + 'components/chat/ChatBox.vue';
 const box = app + 'pages/chat/chat-box.vue';
 const home = web + 'views/HomeView.vue';
 const entry = app + 'App.vue';
+same(home, 'const handleSystemMessage =', 'const onSwitchFullScreen =');
+same(entry, 'handleSystemMessage(msg) {', 'loadFriendInfo(id, callback) {');
 const desktopQueue = same(chat, 'const processReqQueue =', 'const sendTextMessage =');
 const mobileQueue = same(box, 'async processSendMessage(conv, message, localMessage) {', 'async resetMessages()');
 same(home, 'const handlePrivateOfflineMessage =', 'const handlePrivateMessage =');
