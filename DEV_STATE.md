@@ -45,17 +45,38 @@ docker compose ps
 | 用户群列表变化 | idx_user_id / 500 | idx_user_version / 5 |
 | 好友变化 | idx_user_friend_id / 1,000 | idx_friend_version / 5 |
 
+### 发送中消息恢复的查询路径
+
+电脑端 `im-web/src/stores/chat.ts`、手机端 `im-uniapp/store/chatStore.js` 的 `reloadSendingMessage` 会从本地页取出发送中消息，按会话与 `localIds` 查询服务端。私聊和群聊均走原版 `loadHistoryMessage`，按会话、时间范围及消息标识过滤，按 `seq_no` 返回。它不同于正常翻页，也不是重新发送。
+
+[04-message-lookup.sql](db/04-message-lookup.sql) 只增加 `(conv_key, local_id)`、`(group_id, local_id)` 两个非唯一索引。新卷在 03 之后执行，本机 18084 已单独执行过一次。既有测试卷不会自动追加。18084 增加索引前后，私群消息表数据导出逐字节一致；用同一批已保存消息分别按本地标识、序号调用两个历史接口，结果一致。
+
+[消息查询对照](tests/message-plan.mjs) 在独立检查库克隆私群两张临时表，各装载 100,000 条合成消息。移除再加入两个候选索引，对比 12 条原版查询的执行计划及完整返回主键序列。每一条的返回内容标识和顺序都一致。
+
+| 查询 | 原访问节点行数 | 新访问节点行数 |
+| --- | ---: | ---: |
+| 私聊 25,000 条中查回两条发送中消息 | 25,000 | 2 |
+| 群聊 25,000 条中查回两条发送中消息 | 25,000 | 2 |
+| 按序号取 100 条私聊 / 群聊历史 | 各 100 | 各 100 |
+| 按全局游标取最近 10,000 条跨群 / 私聊消息（此样本分布） | 各 80,000 | 各 80,000 |
+
+新增索引会增加写入与存储成本；不改变原版客户端的重发标识或消息唯一性。此样本中，额外测试的会话加主键、发送者加主键索引未稳定降低主要补拉查询的扫描量，未上线。没有强制指定执行计划、拆分查询、修改游标或缩小补拉范围。
+
 ## 复查方式
 
-Node.js 24，完整 Git 历史，已安装 Chrome，Node 可解析 Playwright（本机通过 `NODE_PATH` 指向已安装依赖）。前两项不需要容器。后面三项只允许写入独立的 `boxim-mvp-1-check` 项目，需先释放本分支 18084 等端口。不要并行启动这两套同端口的项目。
+Node.js 24，完整 Git 历史，已安装 Chrome，Node 可解析 Playwright（本机通过 `NODE_PATH` 指向已安装依赖）。前两项不需要容器。三个数据库脚本仅要求检查库，可与 18084 同时运行，不映射宿主机端口。最后的浏览器双端检查需要释放 18084 等端口，只在独立检查项目中写样本。
 
 ```powershell
 node tests/core-baseline.mjs
 node tests/mobile-sqlite.mjs
-docker compose -p boxim-mvp-1 stop
-docker compose -p boxim-mvp-1-check up -d --no-build --wait --wait-timeout 180
+docker compose -f compose.yaml -p boxim-mvp-1-check up -d --no-build --wait --wait-timeout 180 mysql
 node tests/integrity.mjs --fixtures
 node tests/directory-plan.mjs --fixtures
+node tests/message-plan.mjs --fixtures
+docker compose -f compose.yaml -p boxim-mvp-1-check down
+
+docker compose -p boxim-mvp-1 stop
+docker compose -p boxim-mvp-1-check up -d --no-build --wait --wait-timeout 180
 node tests/dual.mjs --fixtures --large
 docker compose -p boxim-mvp-1-check down
 docker compose -p boxim-mvp-1 up -d --no-build --wait --wait-timeout 180

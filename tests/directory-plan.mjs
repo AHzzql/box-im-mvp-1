@@ -1,7 +1,7 @@
 // 仅创建连接级临时表；从 4bb4c0ff 的建表文件提取原始索引，重跑不依赖业务库中的样本量。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sql } from './fixture.mjs';
+import { sql } from './mysql.mjs';
 const schema = readFileSync(new URL('../db/im-platform.sql', import.meta.url), 'utf8');
 function probe(name) {
   const table = 'im_' + name;

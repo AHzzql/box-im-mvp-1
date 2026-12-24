@@ -1,6 +1,6 @@
 // 在本分支的独立 MySQL 上执行。各连接以事务构造自身样本，不提交；自增主键允许留空号。
 import assert from 'node:assert/strict';
-import { sql, suffix } from './fixture.mjs';
+import { sql, suffix } from './mysql.mjs';
 
 const metadata = (table, where) => sql('SELECT COUNT(*) FROM information_schema.' + table + ' WHERE TABLE_SCHEMA=DATABASE() AND ' + where);
 assert.equal(metadata('tables', "table_type='BASE TABLE'"), '9');
