@@ -4,11 +4,11 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 export const root = 'http://127.0.0.1:18084';
-const project = 'boxim-mvp-1';
+const project = 'boxim-mvp-1-check';
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
 if (!process.argv.includes('--fixtures')) throw Error('运行前确认是独立测试栈，再指定 --fixtures');
 assert.equal(docker('port', project + '-web-1', '80/tcp'), '127.0.0.1:18084');
-for (const service of ['web', 'im-platform', 'mysql', 'redis', 'minio']) {
+for (const service of ['web', 'im-platform', 'im-server', 'mysql', 'redis', 'minio']) {
   const id = project + '-' + service + '-1';
   assert.equal(docker('inspect', '-f', '{{ index .Config.Labels "com.docker.compose.project" }}', id), project);
   if (['mysql', 'minio', 'redis'].includes(service)) {

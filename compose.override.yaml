@@ -1,0 +1,46 @@
+# 宿主机专用：只绑定回环地址，保留原服务网络供内部通信。
+x-redis-login: &redis-login
+  SPRING_DATA_REDIS_USERNAME: admin
+  SPRING_DATA_REDIS_PASSWORD: "${BOXIM_LOCAL_PASSWORD:?missing local password}"
+
+services:
+  mysql:
+    ports: ["127.0.0.1:13309:3306"]
+    networks:
+      services: {}
+      navicat_local: {}
+  redis:
+    ports: ["127.0.0.1:16381:6379"]
+    networks:
+      services: {}
+      navicat_local: {}
+    environment:
+      REDISCLI_AUTH: "${BOXIM_LOCAL_PASSWORD:?missing local password}"
+    command: ["redis-server", "--appendonly", "yes", "--user", "default", "off", "--user", "admin", "on", ">${BOXIM_LOCAL_PASSWORD:?missing local password}", "~*", "&*", "+@all"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --user admin ping | grep -qx PONG"]
+  minio:
+    ports:
+      - "127.0.0.1:19092:9000"
+      - "127.0.0.1:19093:9001"
+    networks:
+      services: {}
+      navicat_local: {}
+  im-platform:
+    ports: ["127.0.0.1:18890:8888"]
+    networks:
+      services: {}
+      navicat_local: {}
+    environment:
+      <<: *redis-login
+  im-server:
+    ports: ["127.0.0.1:18880:8878"]
+    networks:
+      services: {}
+      navicat_local: {}
+    environment:
+      <<: *redis-login
+
+networks:
+  navicat_local:
+    driver: bridge
