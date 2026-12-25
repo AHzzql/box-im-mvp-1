@@ -43,11 +43,19 @@ public class OutboxStore {
     }
 
     public void expireLeases() {
-        jdbc.update("""
+        // 先普通读到期候选，不在二级索引范围上加写锁。与完成回写一样按主键更新，
+        // 再核对原租约，跳过已完成、已被其他实例回收或重新领取的记录。
+        List<Object[]> expired = jdbc.query("""
+                SELECT id,attempt_id FROM im_message_outbox
+                 WHERE status='CLAIMED' AND lease_until<=CURRENT_TIMESTAMP(3)
+                 ORDER BY lease_until,id LIMIT 100
+                """, (rs, n) -> new Object[]{DELAYS.length, rs.getLong(1), rs.getString(2)});
+        if (expired.isEmpty()) return;
+        jdbc.batchUpdate("""
                 UPDATE im_message_outbox SET status=IF(attempts>?, 'DEAD','RETRY'),
                        lease_until=NULL,attempt_id=NULL,last_error='LEASE_EXPIRED',next_retry_time=CURRENT_TIMESTAMP(3)
-                 WHERE status='CLAIMED' AND lease_until<=CURRENT_TIMESTAMP(3) LIMIT 100
-                """, DELAYS.length);
+                 WHERE id=? AND status='CLAIMED' AND attempt_id=? AND lease_until<=CURRENT_TIMESTAMP(3)
+                """, expired);
     }
 
     public boolean finish(Attempt work, boolean published) {

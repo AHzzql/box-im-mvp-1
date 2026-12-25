@@ -121,6 +121,10 @@ public final class TransactionProbe {
         long child = db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
         db.update("INSERT INTO im_message_outbox(event_id,conversation_key,seq_no,payload," + idColumn + ") " +
                 "SELECT UUID(),conversation_key,seq_no+2,JSON_ARRAY(),? FROM im_message_outbox WHERE id=?",child,next.id());
+        outbox.expireLeases();
+        check(db.queryForObject("SELECT COUNT(*) FROM im_message_outbox WHERE id=? AND status='CLAIMED' "
+                + "AND attempt_id=? AND attempts=1", Integer.class, next.id(), next.token()) == 1,
+                "回收扫描不改写在途租约与尝试次数");
         check(outbox.claim() == null, "前序持有租约时后继不可超车");
         db.update("UPDATE im_message_outbox SET lease_until=NOW(3)-INTERVAL 1 SECOND WHERE id=?", next.id());
         outbox.expireLeases();

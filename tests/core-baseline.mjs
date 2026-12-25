@@ -138,6 +138,17 @@ for (const kind of ['Private', 'Group']) {
     .replace('CommitActions.afterCommit(() -> redisTemplate.opsForValue().set(\n                key, message.getId(), Constant.MAX_OFFLINE_MESSAGE_DAYS, TimeUnit.DAYS));','redisTemplate.opsForValue().set(key, message.getId(), Constant.MAX_OFFLINE_MESSAGE_DAYS, TimeUnit.DAYS);');
   assert.equal(normalized,upstream(path),path);
 }
+// 发布与写回分开。已确认的事件不能因为数据库状态更新重试而再次进入网络发送。
+const relay = read(platform+'delivery/OutboxRelay.java');
+const delivery = block(relay,'private boolean deliver(', 'private boolean dispatch(');
+assert.equal(relay.match(/dispatch\(work\)/g)?.length,1);
+assert.match(delivery, /published = dispatch\(work\);\s*} catch \(Exception ex\)/);
+assert.ok(delivery.includes('return resultWrites.execute(context -> store.retry(work, ex));'));
+assert.match(delivery, /}\s*return resultWrites\.execute\(context -> store\.finish\(work, published\)\);\s*}\s*$/);
+const expiry = block(read(platform+'delivery/OutboxStore.java'),'public void expireLeases()', 'public boolean finish(');
+assert.ok(expiry.includes('SELECT id,attempt_id FROM im_message_outbox'));
+assert.ok(expiry.includes("WHERE id=? AND status='CLAIMED' AND attempt_id=? AND lease_until<=CURRENT_TIMESTAMP(3)"));
+console.log('PASS 发件箱网络发送与状态重试分离，租约回收按主键和尝试标识复核');
 const lockPath = platform + 'aspect/RedisLockAspect.java';
 same(lockPath,'@Order(0)','        lock.lock(annotation.waitTime(),annotation.unit());');
 assert.equal(read(lockPath).split('private String parseKey')[1],upstream(lockPath).split('private String parseKey')[1]);
