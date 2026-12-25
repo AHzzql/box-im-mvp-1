@@ -6,6 +6,10 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.bx.implatform.config.props.StorageProperties;
 import com.bx.implatform.contant.Constant;
 import com.bx.implatform.entity.FileInfo;
+import com.bx.implatform.media.MediaService;
+import com.bx.implatform.annotation.RedisLock;
+import org.springframework.aop.framework.AopContext;
+import org.springframework.transaction.annotation.Isolation;
 import com.bx.implatform.enums.FileType;
 import com.bx.implatform.enums.ResultCode;
 import com.bx.implatform.exception.GlobalException;
@@ -41,6 +45,7 @@ import java.util.Objects;
 public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> implements FileService {
 
     private final FileStorageAPI fileStorageAPI;
+    private final MediaService media;
 
     private final StorageProperties storageProps;
 
@@ -49,6 +54,7 @@ public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> imple
         fileStorageAPI.ensureBucket();
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     @Override
     public String uploadFile(MultipartFile file) {
         try {
@@ -60,8 +66,10 @@ public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> imple
             }
             // 如果文件已存在，直接复用
             String md5 = DigestUtils.md5DigestAsHex(file.getInputStream());
-            FileInfo fileInfo = findByMd5(md5, FileType.FILE.code());
+            FileInfo fileInfo = ((FileServiceImpl) AopContext.currentProxy()).findByMd5(md5, FileType.FILE.code());
             if (!Objects.isNull(fileInfo)) {
+                media.verify(fileInfo);
+                media.uploaded(fileInfo);
                 // 更新上传时间
                 fileInfo.setUploadTime(new Date());
                 this.updateById(fileInfo);
@@ -74,6 +82,7 @@ public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> imple
                 throw new GlobalException(ResultCode.PROGRAM_ERROR, "文件上传失败");
             }
             String url = generUrl(FileType.FILE, fileName);
+            media.created(url);
             // 保存文件
             saveFileInfo(file, md5, url);
             log.info("文件文件成功,url:{}", url);
@@ -84,7 +93,7 @@ public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> imple
         }
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     @Override
     public UploadImageVO uploadImage(MultipartFile file, Boolean isPermanent, Long thumbSize) {
         try {
@@ -107,8 +116,10 @@ public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> imple
             }
             // 如果文件已存在，直接复用
             String md5 = DigestUtils.md5DigestAsHex(file.getInputStream());
-            FileInfo fileInfo = findByMd5(md5, FileType.IMAGE.code());
+            FileInfo fileInfo = ((FileServiceImpl) AopContext.currentProxy()).findByMd5(md5, FileType.IMAGE.code());
             if (!Objects.isNull(fileInfo)) {
+                media.verify(fileInfo);
+                media.uploaded(fileInfo);
                 // 更新上传时间和持久化标记
                 fileInfo.setIsPermanent(isPermanent || fileInfo.getIsPermanent());
                 fileInfo.setUploadTime(new Date());
@@ -124,6 +135,7 @@ public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> imple
                 throw new GlobalException(ResultCode.PROGRAM_ERROR, "图片上传失败");
             }
             vo.setOriginUrl(generUrl(FileType.IMAGE, fileName));
+            media.created(vo.getOriginUrl());
             if (file.getSize() > thumbSize * 1024) {
                 // 大于缩略图阈值的文件需上传缩略图
                 byte[] imageByte = ImageUtil.compressForScale(file.getBytes(), thumbSize);
@@ -133,13 +145,14 @@ public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> imple
                     throw new GlobalException(ResultCode.PROGRAM_ERROR, "图片上传失败");
                 }
                 vo.setThumbUrl(generUrl(FileType.IMAGE, thumbFileName));
+                media.created(vo.getThumbUrl());
                 // 保存文件信息
                 saveImageFileInfo(file, md5, vo.getOriginUrl(), vo.getThumbUrl(), isPermanent);
             } else {
                 // 小于阈值，用原图充当缩略图
                 vo.setThumbUrl(generUrl(FileType.IMAGE, fileName));
-                // 保存文件信息,由于缩略图不允许删除，此时原图也不允许删除
-                saveImageFileInfo(file, md5, vo.getOriginUrl(), vo.getThumbUrl(), true);
+                // 原缩略图共用对象，已绑定消息由外键保护；未被引用的临时上传按同一策略回收。
+                saveImageFileInfo(file, md5, vo.getOriginUrl(), vo.getThumbUrl(), isPermanent);
             }
             log.info("文件图片成功,url:{}", vo.getOriginUrl());
             return vo;
@@ -161,11 +174,13 @@ public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> imple
         };
     }
 
-    private FileInfo findByMd5(String md5, Integer fileType) {
+    @RedisLock(prefixKey = "im:lock:upload", key = "#md5", throughTransaction = true)
+    public FileInfo findByMd5(String md5, Integer fileType) {
         LambdaQueryWrapper<FileInfo> wrapper = Wrappers.lambdaQuery();
         wrapper.eq(FileInfo::getMd5, md5);
         wrapper.eq(FileInfo::getFileType, fileType);
-        wrapper.last("limit 1");
+        wrapper.ne(FileInfo::getLifecycle, "DELETING");
+        wrapper.last("limit 1 FOR UPDATE");
         return getOne(wrapper);
     }
 
@@ -180,7 +195,9 @@ public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> imple
         fileInfo.setMd5(md5);
         fileInfo.setIsPermanent(isPermanent);
         fileInfo.setUploadTime(new Date());
+        fileInfo.setLifecycle("ACTIVE");
         this.save(fileInfo);
+        media.uploaded(fileInfo);
     }
 
     private void saveFileInfo(MultipartFile file, String md5, String filePath) throws IOException {
@@ -192,7 +209,9 @@ public class FileServiceImpl extends ServiceImpl<FileInfoMapper, FileInfo> imple
         fileInfo.setMd5(md5);
         fileInfo.setIsPermanent(false);
         fileInfo.setUploadTime(new Date());
+        fileInfo.setLifecycle("ACTIVE");
         this.save(fileInfo);
+        media.uploaded(fileInfo);
     }
 
     private void checkFileNameLength(MultipartFile file) {

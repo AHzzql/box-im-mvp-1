@@ -2,7 +2,7 @@
   <div v-if="show" class="full-image">
     <div class="mask" @click="close" />
     <div class="image-box" @click.stop>
-      <img v-show="currentLoaded" :src="currentUrl" :style="imageStyle" @click.stop @load="onImageLoad" @error="onImageError" />
+      <img v-show="currentLoaded" v-media:[mediaKind]="currentUrl" :style="imageStyle" @click.stop @load="onImageLoad" @error="onImageError" />
       <div v-if="currentLoading" class="state-tip">
         <el-icon class="is-loading"><Loading /></el-icon>
         <span>{{ '加载中...' }}</span>
@@ -39,6 +39,7 @@
 </template>
 
 <script setup lang="ts">
+import { vMedia, downloadMedia } from '@/utils/media';
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -65,6 +66,7 @@ type ImageItem = {
 const router = useRouter();
 const chatStore = useChatStore();
 
+const mediaKind = ref('message');
 const show = ref(false);
 const items = ref<ImageItem[]>([]);
 const index = ref(0);
@@ -220,6 +222,7 @@ const openFromConversation = async (payload: { convKey: string; url: string; seq
 
 const open = async (payload: FullImagePayload) => {
   reset();
+  mediaKind.value = typeof payload === 'string' ? 'avatar' : 'message';
   if (typeof payload === 'string') {
     items.value = payload ? [{ url: payload, seqNo: 0 }] : [];
   } else if (payload && payload.url && payload.convKey && payload.seqNo) {
@@ -330,17 +333,6 @@ const genFileName = (fileUrl: string) => {
   return `image_${Date.now()}.jpg`;
 };
 
-const triggerDownload = (href: string, fileName: string) => {
-  const a = document.createElement('a');
-  a.href = href;
-  a.download = fileName;
-  a.target = '_blank';
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-};
-
 const download = async () => {
   if (!currentLoaded.value) return;
   const fileUrl = currentUrl.value;
@@ -348,14 +340,7 @@ const download = async () => {
   downloading.value = true;
   const fileName = genFileName(fileUrl);
   try {
-    const res = await fetch(fileUrl);
-    if (!res.ok) throw new Error('fetch failed');
-    const blob = await res.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    triggerDownload(objectUrl, fileName);
-    URL.revokeObjectURL(objectUrl);
-  } catch {
-    triggerDownload(fileUrl, fileName);
+    await downloadMedia(fileUrl, fileName, mediaKind.value === 'avatar');
   } finally {
     downloading.value = false;
   }

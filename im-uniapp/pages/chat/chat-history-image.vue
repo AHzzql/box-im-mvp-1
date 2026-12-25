@@ -9,9 +9,9 @@
 					<view v-for="m in ms" :key="m.localId">
 						<view class="chat-message" @longpress.prevent.stop="onLongPress(m)" @touchmove="onTouchMove"
 							@touchend="onTouchEnd">
-							<image class="chat-image" mode="aspectFill" :src="JSON.parse(m.content).thumbUrl"
+							<media-image class="chat-image" mode="aspectFill" :src="JSON.parse(m.content).thumbUrl"
 								lazy-load="true" @click.stop="onShowFullImage(m)">
-							</image>
+							</media-image>
 						</view>
 					</view>
 				</view>
@@ -23,6 +23,7 @@
 </template>
 
 <script>
+import { previewMedia } from '@/common/media.js'
 import { chatStore } from '@/store/stores.js'
 
 const DB_BATCH_SIZE = 1000;
@@ -51,9 +52,7 @@ export default {
 			if (!imageUrl) {
 				return;
 			}
-			uni.previewImage({
-				urls: [imageUrl]
-			})
+			previewMedia(imageUrl)
 		},
 		onScrollToBottom() {
 			this.loadMoreMedia(MEDIA_PAGE_SIZE);

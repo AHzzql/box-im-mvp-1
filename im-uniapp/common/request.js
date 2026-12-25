@@ -143,5 +143,5 @@ const uploadRequest = (options) => {
 	});
 };
 
-export { uploadRequest };
+export { uploadRequest, buildHeader, refreshAccessToken };
 export default request;

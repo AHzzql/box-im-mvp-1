@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import { sql, suffix } from './mysql.mjs';
 
 const metadata = (table, where) => sql('SELECT COUNT(*) FROM information_schema.' + table + ' WHERE TABLE_SCHEMA=DATABASE() AND ' + where);
-assert.equal(metadata('tables', "table_type='BASE TABLE'"), '11');
-assert.equal(metadata('table_constraints', "constraint_type='FOREIGN KEY'"), '12');
+assert.equal(metadata('tables', "table_type='BASE TABLE'"), '12');
+assert.equal(metadata('table_constraints', "constraint_type='FOREIGN KEY'"), '18');
 assert.equal(metadata('columns', "table_name='im_group_member' AND column_name='created_time' AND datetime_precision=3"), '1');
 for (const [table, index, columns] of [
+  ['im_file_info', 'idx_file_expiry', 'is_permanent,lifecycle,upload_time,id'],
+  ['im_file_upload', 'PRIMARY', 'file_id,user_id'],
+  ['im_private_message', 'idx_private_file', 'file_id,send_time'],
+  ['im_group_message', 'idx_group_file', 'file_id,send_time'],
   ['im_message_outbox', 'idx_outbox_due', 'claimable,next_retry_time,id'],
   ['im_message_outbox', 'idx_outbox_lease', 'status,lease_until,id'],
   ['im_message_outbox', 'idx_outbox_head', 'conversation_key,pending,seq_no'],
@@ -37,9 +41,16 @@ const tx = `
  SET @pm=LAST_INSERT_ID();
  INSERT INTO im_group_message(group_id,seq_no,send_id,type) VALUES(@g,1,@a,0),(@g,2,0,21);
  SET @gm=LAST_INSERT_ID();
+ INSERT INTO im_file_info(file_name,file_path,file_size,file_type,md5) VALUES('test','/check/${suffix}',1,0,'sample');
+ SET @file=LAST_INSERT_ID();
 `;
 assert.equal(sql(tx + 'SELECT COUNT(*) FROM im_group_message WHERE group_id=@g; ROLLBACK;'), '2');
 const checks = [
+  ['上传者不存在',1452,"INSERT INTO im_file_upload(file_id,user_id) VALUES(@file,-1)"],
+  ['头像文件不存在',1452,"UPDATE im_user SET avatar_file_id=-1 WHERE id=@a"],
+  ['文本不能绑定文件',3819,"UPDATE im_private_message SET file_id=@file WHERE id=@pm"],
+  ['文件必须存在',1452,"UPDATE im_group_message SET type=2,file_id=-1 WHERE id=@gm"],
+  ['已关联消息禁止删文件',1451,"UPDATE im_private_message SET type=2,file_id=@file WHERE id=@pm; DELETE FROM im_file_info WHERE id=@file"],
   ['同发送者重复标识', 1062, "INSERT INTO im_send_request(sender_id,local_id,request_hash) VALUES(@a,'same',UNHEX(SHA2('a',256))),(@a,'same',UNHEX(SHA2('b',256)))"],
   ['请求不能同时绑定私群消息', 3819, "INSERT INTO im_send_request(sender_id,local_id,request_hash,private_message_id,group_message_id) VALUES(@a,'both',UNHEX(SHA2('a',256)),@pm,@gm)"],
   ['投递事件必须有消息', 3819, "INSERT INTO im_message_outbox(event_id,conversation_key,seq_no,payload) VALUES(UUID(),CONCAT('G:',@g),1,JSON_OBJECT())"],
@@ -62,4 +73,4 @@ for (const [label, errno, statement] of checks) {
   );
 }
 assert.equal(sql(`SELECT COUNT(*) FROM im_user WHERE user_name IN ('c1${suffix}','c2${suffix}')`), '0');
-console.log('PASS 原九表及两张投递表、十二个外键、毫秒精度、增量索引、系统通知；' + checks.map((item) => item[0]).join('、') + '和事务回滚');
+console.log('PASS 原九表、两张投递表、上传授权表及十八个外键、毫秒精度、增量索引、系统通知；' + checks.map((item) => item[0]).join('、') + '和事务回滚');

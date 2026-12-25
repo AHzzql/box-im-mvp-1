@@ -5,7 +5,7 @@
 			<view class="form-item">
 				<view class="label">头像</view>
 				<image-upload class="value" :isPermanent="true" :thumbSize="20" :onSuccess="onUnloadImageSuccess">
-					<image :src="userInfo.headImageThumb" class="head-image"></image>
+					<media-image avatar :src="userInfo.headImageThumb" class="head-image"></media-image>
 				</image-upload>
 			</view>
 			<view class="form-item">

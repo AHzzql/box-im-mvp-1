@@ -24,17 +24,16 @@
 						</view>
 						<view class="message-image" v-else-if="message.type == $enums.MESSAGE_TYPE.IMAGE">
 							<view class="image-box">
-								<image class="send-image" :style="imageStyle" mode="aspectFill" :src="contentData.thumbUrl"
+								<media-image :pending="localPreview" class="send-image" :style="imageStyle" mode="aspectFill" :src="contentData.thumbUrl"
 									lazy-load="true" @click.stop="onShowFullImage()">
-								</image>
+								</media-image>
 								<custom-loading v-if="sending"></custom-loading>
 							</view>
 						</view>
 						<view class="message-file" v-else-if="message.type == $enums.MESSAGE_TYPE.FILE">
 							<view class="file-box">
 								<view class="file-info">
-									<uni-link class="file-name" :text="contentData.name" showUnderLine="true" color="#007BFF"
-										:href="contentData.url"></uni-link>
+									<text class="file-name" style="color:#007BFF;text-decoration:underline" @click.stop="openMediaFile(contentData)">{{ contentData.name }}</text>
 									<view class="file-size">{{ fileSize }}</view>
 								</view>
 								<view class="file-icon iconfont icon-file"></view>
@@ -74,6 +73,7 @@
 </template>
 
 <script>
+import { previewMedia, openMediaFile } from '@/common/media.js'
 export default {
 	name: "chat-message-item",
 	props: {
@@ -109,6 +109,7 @@ export default {
 		}
 	},
 	methods: {
+		openMediaFile,
 		onSendFail() {
 			this.$emit("resend", this.message);
 		},
@@ -148,9 +149,11 @@ export default {
 		},
 		onShowFullImage() {
 			let imageUrl = this.contentData.originUrl;
-			uni.previewImage({
-				urls: [imageUrl]
-			})
+			if (this.localPreview && !/^https?:/.test(imageUrl)) {
+				uni.previewImage({ urls: [imageUrl] });
+				return;
+			}
+			previewMedia(imageUrl)
 		},
 		onLongPressMessage(e) {
 			this.$emit("long-press-menu", e, this.message, this.menuItems)
@@ -167,6 +170,9 @@ export default {
 		}
 	},
 	computed: {
+		localPreview() {
+			return this.message.selfSend && !this.message.id && (this.sending || this.sendFail);
+		},
 		sending() {
 			return this.message.status == this.$enums.MESSAGE_STATUS.SENDING;
 		},

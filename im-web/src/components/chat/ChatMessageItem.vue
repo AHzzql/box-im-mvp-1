@@ -18,7 +18,7 @@
             <div v-if="isTextMessage" class="message-text" v-html="htmlText" @click="onClickTextMessage" />
             <div v-else-if="message.type == MESSAGE_TYPE.IMAGE" class="message-image" @click="showFullImage">
               <div class="image-container" :style="imageStyle">
-                <img class="send-image" :src="contentData.thumbUrl" loading="lazy" />
+                <img class="send-image" v-media="contentData.thumbUrl" loading="lazy" />
                 <div class="image-overlay">
                   <el-icon><ZoomIn /></el-icon>
                 </div>
@@ -27,7 +27,7 @@
             <div v-else-if="message.type == MESSAGE_TYPE.FILE" class="message-file">
               <div v-loading="sending" class="file-box">
                 <div class="file-info">
-                  <el-link class="file-name" :underline="true" type="primary" target="_blank" :href="contentData.url" :download="contentData.name">
+                  <el-link class="file-name" :underline="true" type="primary" @click.prevent="downloadMedia(contentData.url, contentData.name)">
                     {{ contentData.name }}
                   </el-link>
                   <div class="file-size">{{ fileSize }}</div>
@@ -71,6 +71,7 @@
 </template>
 
 <script setup lang="ts">
+import { vMedia, downloadMedia } from '@/utils/media';
 import { computed, ref } from 'vue';
 import { WarningFilled, ZoomIn } from '@element-plus/icons-vue';
 import HeadImage from '@/components/common/HeadImage.vue';

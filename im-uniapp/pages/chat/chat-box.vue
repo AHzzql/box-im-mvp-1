@@ -109,6 +109,7 @@
 </template>
 
 <script>
+import { openMediaFile } from '@/common/media.js'
 import { chatStore, friendStore, groupStore, userStore } from '@/store/stores.js'
 import UNI_APP from '@/.env.js';
 export default {
@@ -504,25 +505,7 @@ export default {
 			chatStore.setIsInBottom(!chatStore.hasMoreNextMessage);
 		},
 		onDownloadFile(message) {
-			const url = JSON.parse(message.content).url;
-			uni.downloadFile({
-				url: url,
-				success(res) {
-					if (res.statusCode === 200) {
-						var filePath = encodeURI(res.tempFilePath);
-						uni.openDocument({
-							filePath: filePath,
-							showMenu: true
-						});
-					}
-				},
-				fail(e) {
-					uni.showToast({
-						title: "文件下载失败",
-						icon: "none"
-					})
-				}
-			});
+			openMediaFile(JSON.parse(message.content));
 		},
 		async onClickToBottom() {
 			this.setLockScrollEvent(500);

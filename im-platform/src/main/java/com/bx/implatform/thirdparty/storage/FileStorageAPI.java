@@ -37,6 +37,12 @@ public interface FileStorageAPI {
      */
     byte[] getObject(String objectKey);
 
+    /** 原有实现兼容读取；MinIO 覆盖为流式下载。 */
+    default java.io.InputStream openObject(String objectKey) throws Exception {
+        byte[] data = getObject(objectKey);
+        return data == null ? null : new java.io.ByteArrayInputStream(data);
+    }
+
     /**
      * 从访问 URL 解析 objectKey
      */

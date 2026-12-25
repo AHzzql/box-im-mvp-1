@@ -26,7 +26,15 @@ import java.util.List;
 public class GlobalExceptionHandler {
 
     @ExceptionHandler(value = Exception.class)
-    public Result handleException(Exception e) {
+    public Result handleException(Exception e, jakarta.servlet.http.HttpServletRequest request,
+                                  jakarta.servlet.http.HttpServletResponse response) {
+        // 二进制下载不能把鉴权错误的 JSON 作为文件保存。
+        if (request.getRequestURI().startsWith("/box-im/") && !response.isCommitted()) {
+            response.setHeader("Cache-Control", "private, no-store");
+            response.setStatus(e instanceof GlobalException ex &&
+                    (ex.getCode().equals(ResultCode.INVALID_TOKEN.getCode()) ||
+                    ex.getCode().equals(ResultCode.NO_LOGIN.getCode())) ? 401 : 403);
+        }
         if (e instanceof GlobalException) {
             GlobalException ex = (GlobalException) e;
             // token过期是正常情况,不打印

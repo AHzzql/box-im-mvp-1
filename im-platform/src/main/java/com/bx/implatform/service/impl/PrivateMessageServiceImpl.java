@@ -29,6 +29,7 @@ import com.bx.implatform.enums.DeleteType;
 import com.bx.implatform.enums.MessageStatus;
 import com.bx.implatform.enums.MessageType;
 import com.bx.implatform.exception.GlobalException;
+import com.bx.implatform.media.MediaService;
 import com.bx.implatform.mapper.PrivateMessageMapper;
 import com.bx.implatform.service.FriendService;
 import com.bx.implatform.service.MessageDeletionService;
@@ -64,6 +65,7 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
     private final IMClient imClient;
     private final MessageOutbox outbox;
     private final SendRequests requests;
+    private final MediaService media;
     private final MessageDeletionService messageDeletionService;
     private final SensitiveFilterUtil sensitiveFilterUtil;
     private final RedisTemplate<String, Object> redisTemplate;
@@ -85,6 +87,7 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         // 保存消息
         PrivateMessage message = BeanUtils.copyProperties(dto, PrivateMessage.class);
         message.setConvKey(ConvUtil.buildConvKey(session.getUserId(), dto.getRecvId()));
+        message.setFileId(media.bindMessage(session.getUserId(), dto.getType(), dto.getContent()));
         message.setSendId(session.getUserId());
         message.setStatus(MessageStatus.PENDING.code());
         message.setSendTime(new Date());

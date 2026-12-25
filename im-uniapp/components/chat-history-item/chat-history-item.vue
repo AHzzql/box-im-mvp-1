@@ -14,7 +14,7 @@
 						<rich-text class="chat-text" :nodes="nodesText"></rich-text>
 					</view>
 					<view v-else-if="message.type == $enums.MESSAGE_TYPE.IMAGE" class="chat-image" @click.stop="onShowFullImage">
-						<image class="preview-image" :src="data.thumbUrl" mode="aspectFill" lazy-load="true"></image>
+						<media-image class="preview-image" :src="data.thumbUrl" mode="aspectFill" lazy-load="true"></media-image>
 					</view>
 					<view v-else-if="message.type == $enums.MESSAGE_TYPE.AUDIO" class="chat-text">
 						[语音] {{ data.duration}} "
@@ -36,6 +36,7 @@
 </template>
 
 <script>
+import { previewMedia } from '@/common/media.js'
 export default {
 	name: "chat-history-item",
 	props: {
@@ -66,9 +67,7 @@ export default {
 			if (!imageUrl) {
 				return;
 			}
-			uni.previewImage({
-				urls: [imageUrl]
-			})
+			previewMedia(imageUrl)
 		}
 	},
 	computed: {

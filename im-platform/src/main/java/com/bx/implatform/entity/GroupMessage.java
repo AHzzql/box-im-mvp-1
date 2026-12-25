@@ -30,6 +30,8 @@ public class GroupMessage {
      */
     private String localId;
 
+    private Long fileId;
+
     /**
      * 消息序列号，单会话连续递增
      */

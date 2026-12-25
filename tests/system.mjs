@@ -42,6 +42,8 @@ try {
   await listen(b,0,frame=>web.push(frame));
   await listen(b,1,frame=>phone.push(frame));
   await listen(c,0,frame=>other.push(frame));
+  // 只取此次发送后的回调，避免此前大量离线消息的查询日志占满子进程缓冲。
+  const since = new Date(Date.now()-1000).toISOString();
   const { stdout } = await promisify(execFile)('docker',[
     ...compose,'run','--rm','--no-deps','-T','--entrypoint','java',
     ...Object.keys(env).flatMap(key=>['-e',key]),'transaction-check',
@@ -73,7 +75,7 @@ try {
     if(enabled) assert.ok(ttl>0 && ttl<=86400);
     else assert.equal(ttl,-2);
   }
-  const successes = () => docker(...compose,'logs','--since','2m','--no-color','im-platform')
+  const successes = () => docker(...compose,'logs','--since',since,'--no-color','im-platform')
     .split(/\r?\n/).filter(line=>line.includes('消息送达，消息id:') && [id,id+1,id+2].some(n=>line.includes('消息id:'+n+',')));
   await until(()=>successes().length>=4,'系统消息回调未完成',10,250);
   const expected = [[id,b.id,0],[id,b.id,1],[id,c.id,0],[id+2,c.id,0]];

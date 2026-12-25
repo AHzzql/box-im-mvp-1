@@ -45,6 +45,7 @@
 </template>
 
 <script>
+import { previewMedia } from '@/common/media.js'
 import { chatStore, friendStore } from '@/store/stores.js'
 
 export default {
@@ -57,9 +58,7 @@ export default {
 		onShowFullImage() {
 			let imageUrl = this.userInfo.headImage;
 			if (imageUrl) {
-				uni.previewImage({
-					urls: [imageUrl]
-				})
+				previewMedia(imageUrl, true)
 			}
 		},
 		async onSendMessage() {

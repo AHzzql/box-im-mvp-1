@@ -31,22 +31,19 @@ public class MinioFileStorageAPI extends AbstractFileStorageAPI {
         try {
             if (!minioClient.bucketExists(BucketExistsArgs.builder().bucket(bucketName).build())) {
                 minioClient.makeBucket(MakeBucketArgs.builder().bucket(bucketName).build());
-                setBucketPublic(bucketName);
+            } else {
+                String policy = minioClient.getBucketPolicy(GetBucketPolicyArgs.builder().bucket(bucketName).build());
+                if (StringUtils.isNotBlank(policy)) {
+                    // 不能静默覆盖用户配置的策略。升级独立桶时须先收回原匿名读权限。
+                    throw new IllegalStateException("请先确认专用 MinIO 桶为私有且没有公开策略");
+                }
+            }
+        } catch (io.minio.errors.ErrorResponseException e) {
+            if (!"NoSuchBucketPolicy".equals(e.errorResponse().code())) {
+                throw new IllegalStateException("无法确认 MinIO 桶权限", e);
             }
         } catch (Exception e) {
-            log.error("初始化 MinIO bucket 失败, bucket:{}", bucketName, e);
-        }
-    }
-
-    private void setBucketPublic(String bucketName) {
-        try {
-            String sb = "{\"Version\":\"2012-10-17\","
-                + "\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":[\"*\"]},"
-                + "\"Action\":[\"s3:GetObject\"],"
-                + "\"Resource\":[\"arn:aws:s3:::" + bucketName + "/*\"]}]}";
-            minioClient.setBucketPolicy(SetBucketPolicyArgs.builder().bucket(bucketName).config(sb).build());
-        } catch (Exception e) {
-            log.error("设置 MinIO bucket 公开只读策略失败, bucket:{}", bucketName, e);
+            throw new IllegalStateException("初始化私有 MinIO 桶失败", e);
         }
     }
 
@@ -108,16 +105,32 @@ public class MinioFileStorageAPI extends AbstractFileStorageAPI {
             minioClient.statObject(
                 StatObjectArgs.builder().bucket(props.getBucketName()).object(objectKey).build());
             return true;
+        } catch (io.minio.errors.ErrorResponseException e) {
+            if ("NoSuchKey".equals(e.errorResponse().code()) || "NoSuchObject".equals(e.errorResponse().code())) {
+                return false;
+            }
+            throw new IllegalStateException("无法核实存储对象",e);
         } catch (Exception e) {
-            return false;
+            throw new IllegalStateException("无法核实存储对象",e);
+        }
+    }
+
+    @Override
+    public InputStream openObject(String objectKey) throws Exception {
+        try {
+            return minioClient.getObject(GetObjectArgs.builder().bucket(props.getBucketName()).object(objectKey).build());
+        } catch (io.minio.errors.ErrorResponseException e) {
+            if ("NoSuchKey".equals(e.errorResponse().code()) || "NoSuchObject".equals(e.errorResponse().code())) {
+                return null;
+            }
+            throw e;
         }
     }
 
     @Override
     public byte[] getObject(String objectKey) {
-        try (InputStream stream = minioClient.getObject(
-            GetObjectArgs.builder().bucket(props.getBucketName()).object(objectKey).build())) {
-            return stream.readAllBytes();
+        try (InputStream stream = openObject(objectKey)) {
+            return stream == null ? null : stream.readAllBytes();
         } catch (Exception e) {
             log.warn("MinIO 下载文件失败, objectKey:{}", objectKey, e);
             return null;

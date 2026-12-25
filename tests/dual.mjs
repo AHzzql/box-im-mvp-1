@@ -91,7 +91,9 @@ const upload = async (image, avatar = false) => {
   const data = await a.request(image ? '/image/upload?isPermanent=' + avatar + '&thumbSize=20' : '/file/upload', form);
   const url = image ? data.originUrl : data;
   assert.equal(new URL(url).origin, root);
-  const res = await fetch(url, { redirect: 'error' });
+  if (!reference) assert.equal((await fetch(url, {redirect:'error'})).status,401);
+  const res = await fetch(url, { redirect: 'error', headers:reference ? {} : {accessToken:a.accessToken} });
+  assert.equal(res.status,200);
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), bytes);
   return image ? data : { url, name: '提纲.txt', size: bytes.length };
 };
@@ -222,6 +224,37 @@ try {
   assert.equal(status(live.id), '1');
   console.log('PASS 接收方在线、未打开会话，原版监听器回写送达');
   await Promise.all([openChat(web, b.nickName), openChat(mobile, b.nickName), openChat(peer, a.nickName)]);
+  if (!reference) {
+    for (const {page,phone,paths} of [web,mobile]) {
+      await page.locator('.send-image').first().scrollIntoViewIfNeeded();
+      await page.waitForFunction(() => {
+        const el = document.querySelector('.send-image');
+        if (el instanceof HTMLImageElement) return el.src.startsWith('blob:') && el.naturalWidth > 0;
+        return el && [...el.querySelectorAll('div,img')].some(n =>
+          n.src?.startsWith('blob:') || getComputedStyle(n).backgroundImage.includes('blob:'));
+      });
+      assert.ok(paths.some(s=>s.startsWith('/api/box-im/image/') && !s.includes('?')));
+      assert.ok(paths.some(s=>s.endsWith('?avatar=true')));
+      const originalPath = '/api' + new URL(avatar.originUrl).pathname;
+      const preview = page.waitForResponse(r=>new URL(r.url()).pathname===originalPath && !new URL(r.url()).search);
+      if (phone) await page.locator('.send-image').first().tap();
+      else await page.locator('.message-image').first().click();
+      assert.equal((await preview).status(),200);
+      if (phone) {
+        await page.locator('div[style*="z-index: 999;"] uni-swiper').first().tap();
+      } else {
+        await page.locator('.full-image .image-box img').waitFor();
+        await page.keyboard.press('Escape');
+      }
+      const file = page.locator('.file-name').filter({hasText:'提纲.txt'}).first();
+      const waiting = page.waitForEvent('download');
+      if (phone) await file.tap(); else await file.click();
+      const downloaded = await waiting;
+      assert.equal(downloaded.suggestedFilename(), '提纲.txt');
+      assert.equal(readFileSync(await downloaded.path(),'utf8'), '讨论要点');
+    }
+    console.log('PASS 双端鉴权头像请求、缩略图与原图预览、文件点击下载字节');
+  }
   await post(web, '电脑发送');
   await Promise.all([seen(peer, '电脑发送'), seen(mobile, '电脑发送')]);
   await post(mobile, '手机发送');

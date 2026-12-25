@@ -1,6 +1,6 @@
 <template>
   <div class="head-image" :style="{ cursor: isShowUserInfo ? 'pointer' : undefined }" @click="showUserInfo">
-    <img v-show="url" class="avatar-image" :src="url" :style="avatarImageStyle" loading="lazy" />
+    <img v-show="url" class="avatar-image" v-media:avatar="url || ''" :style="avatarImageStyle" loading="lazy" />
     <div v-show="!url" class="avatar-text" :style="avatarTextStyle">{{ avatarText }}</div>
     <div v-show="online" class="online" :title="'用户当前在线'" />
     <slot />
@@ -8,6 +8,7 @@
 </template>
 
 <script setup lang="ts">
+import { vMedia } from '@/utils/media';
 import { computed } from 'vue';
 import { findUser } from '@/api/user';
 import eventBus from '@/utils/eventBus';

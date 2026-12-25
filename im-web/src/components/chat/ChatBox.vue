@@ -114,6 +114,7 @@
 </template>
 
 <script setup lang="ts">
+import { downloadMedia } from '@/utils/media';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -600,7 +601,7 @@ const onDownloadFile = (message: ChatMessage) => {
   const data = JSON.parse(String(message.content || '{}'));
   const url = data.url;
   const name = data.name;
-  download(url, name);
+  void downloadMedia(url, name);
 };
 
 const genFileName = (fileUrl: string) => {
@@ -616,31 +617,11 @@ const genFileName = (fileUrl: string) => {
   return `image_${Date.now()}.jpg`;
 };
 
-const download = (href: string, fileName: string) => {
-  const a = document.createElement('a');
-  a.href = href;
-  a.download = fileName;
-  a.target = '_blank';
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-};
-
 const onDownloadImage = async (message: ChatMessage) => {
   const data = JSON.parse(String(message.content || '{}'));
   const fileUrl = data.originUrl;
   const fileName = genFileName(fileUrl);
-  try {
-    const res = await fetch(fileUrl);
-    if (!res.ok) throw new Error('fetch failed');
-    const blob = await res.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    download(objectUrl, fileName);
-    URL.revokeObjectURL(objectUrl);
-  } catch {
-    download(fileUrl, fileName);
-  }
+  await downloadMedia(fileUrl, fileName);
 };
 
 const scrollToAtMessage = async () => {

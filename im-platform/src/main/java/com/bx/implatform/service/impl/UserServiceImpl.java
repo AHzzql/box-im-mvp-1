@@ -19,6 +19,7 @@ import com.bx.implatform.entity.GroupMember;
 import com.bx.implatform.entity.User;
 import com.bx.implatform.enums.ResultCode;
 import com.bx.implatform.exception.GlobalException;
+import com.bx.implatform.media.MediaService;
 import com.bx.implatform.mapper.UserMapper;
 import com.bx.implatform.service.FriendService;
 import com.bx.implatform.service.GroupMemberService;
@@ -50,6 +51,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     private final FriendService friendService;
     private final JwtProperties jwtProperties;
     private final IMClient imClient;
+    private final MediaService media;
     private final SensitiveFilterUtil sensitiveFilterUtil;
     private final RedisTemplate<String, Object> redisTemplate;
 
@@ -166,11 +168,18 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         if (!session.getUserId().equals(vo.getId())) {
             throw new GlobalException("不允许修改其他用户的信息");
         }
-        User user = this.getById(vo.getId());
+        User user = lambdaQuery().eq(User::getId, vo.getId()).last("FOR UPDATE").one();
         if (Objects.isNull(user)) {
             throw new GlobalException("用户不存在");
         }
-        if (!user.getNickName().equals(vo.getNickName()) || !user.getHeadImageThumb().equals(vo.getHeadImageThumb())) {
+        if (vo.getHeadImage() == null && vo.getHeadImageThumb() == null) {
+            vo.setHeadImage(user.getHeadImage());
+            vo.setHeadImageThumb(user.getHeadImageThumb());
+        }
+        if (!Objects.equals(user.getHeadImage(),vo.getHeadImage()) || !Objects.equals(user.getHeadImageThumb(),vo.getHeadImageThumb())) {
+            media.avatar(session.getUserId(),null,vo.getHeadImage(),vo.getHeadImageThumb());
+        }
+        if (!user.getNickName().equals(vo.getNickName()) || !Objects.equals(user.getHeadImageThumb(),vo.getHeadImageThumb())) {
             // 更新好友昵称和头像
             LambdaUpdateWrapper<Friend> wrapper1 = Wrappers.lambdaUpdate();
             wrapper1.eq(Friend::getFriendId, session.getUserId());

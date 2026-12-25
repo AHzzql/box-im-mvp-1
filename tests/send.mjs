@@ -1,5 +1,6 @@
 // 仅在检查栈运行：真实发送接口、事务、同键竞争及会话顺序。
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { register, add, sql } from './fixture.mjs';
@@ -41,11 +42,19 @@ await assert.rejects(send(a,{...text,localId:'  '}), /本地消息id不可为空
 assert.equal(events('seq_no>1'),'2');
 console.log('PASS 好友双方地址快照；私群各 12 次并发同键仅一条消息、一个事件；目标、类型、内容、提醒及回执冲突均拒绝');
 
+const imgForm = new FormData(), fileForm = new FormData();
+imgForm.set('file', new Blob([readFileSync(new URL('../im-web/public/logo.png', import.meta.url))], {type:'image/png'}), 'logo.png');
+const bytes = Buffer.from('idempotency');
+fileForm.set('file', new Blob([bytes]), 'notes.txt');
+const attachments = {
+  1: await a.request('/image/upload?isPermanent=false&thumbSize=20', imgForm),
+  2: {url:await a.request('/file/upload',fileForm),size:bytes.length,name:'notes.txt'}
+};
 for (const target of [{recvId:b.id},{groupId}]) {
   for (const type of [1,2]) {
-    const item = {...target,type,localId:key(),content:'{"url":"/box-im/local","size":123}'};
+    const item = {...target,type,localId:key(),content:JSON.stringify(attachments[type])};
     const first = await send(a,item);
-    assert.equal((await send(a,{...item,content:'{ "size":123,"url":"/box-im/local"}'})).id,first.id);
+    assert.equal((await send(a,{...item,content:JSON.stringify(Object.fromEntries(Object.entries(attachments[type]).reverse()),null,1)})).id,first.id);
     await assert.rejects(send(a,{...item,content:'{"url":"/box-im/other","size":123}'}),conflict);
   }
 }

@@ -33,6 +33,7 @@ import com.bx.implatform.enums.DeleteType;
 import com.bx.implatform.enums.MessageStatus;
 import com.bx.implatform.enums.MessageType;
 import com.bx.implatform.exception.GlobalException;
+import com.bx.implatform.media.MediaService;
 import com.bx.implatform.mapper.GroupMessageMapper;
 import com.bx.implatform.service.GroupMemberService;
 import com.bx.implatform.service.GroupMessageService;
@@ -68,6 +69,7 @@ public class GroupMessageServiceImpl extends ServiceImpl<GroupMessageMapper, Gro
     private final IMClient imClient;
     private final MessageOutbox outbox;
     private final SendRequests requests;
+    private final MediaService media;
     private final SensitiveFilterUtil sensitiveFilterUtil;
     private final RedissonClient redissonClient;
     private static final ScheduledThreadPoolExecutor EXECUTOR = ThreadPoolExecutorFactory.getThreadPoolExecutor();
@@ -93,6 +95,7 @@ public class GroupMessageServiceImpl extends ServiceImpl<GroupMessageMapper, Gro
         userIds = userIds.stream().filter(id -> !session.getUserId().equals(id)).collect(Collectors.toList());
         // 保存消息
         GroupMessage message = BeanUtils.copyProperties(dto, GroupMessage.class);
+        message.setFileId(media.bindMessage(session.getUserId(), dto.getType(), dto.getContent()));
         message.setSendId(session.getUserId());
         message.setSendTime(new Date());
         message.setSendNickName(member.getShowNickName());

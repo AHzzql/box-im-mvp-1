@@ -51,6 +51,7 @@ public final class TransactionProbe {
         tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         var reader = new TransactionTemplate(manager);
         reader.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        com.bx.implatform.task.schedule.MediaLifecycleProbe.verify(app, tx);
         String localId = UUID.randomUUID().toString().replace("-", "");
         String groupLocal = UUID.randomUUID().toString().replace("-", "");
         String totals = """

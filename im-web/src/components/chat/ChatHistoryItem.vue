@@ -14,13 +14,13 @@
             <span v-if="message.type == MESSAGE_TYPE.TEXT" class="message-text" v-html="htmlText"></span>
             <div v-else-if="message.type == MESSAGE_TYPE.IMAGE" class="message-image">
               <div v-loading="sending" :element-loading-text="'发送中'" element-loading-background="rgba(0, 0, 0, 0.4)">
-                <img class="send-image" :src="contentData.thumbUrl" loading="lazy" @click="showFullImageBox" />
+                <img class="send-image" v-media="contentData.thumbUrl" loading="lazy" @click="showFullImageBox" />
               </div>
             </div>
             <div v-else-if="message.type == MESSAGE_TYPE.FILE" class="message-file">
               <div v-loading="sending" class="chat-file-box">
                 <div class="chat-file-info">
-                  <el-link class="chat-file-name" :underline="true" type="primary" target="_blank" :href="contentData.url" :download="contentData.name">
+                  <el-link class="chat-file-name" :underline="true" type="primary" @click.prevent="downloadMedia(contentData.url, contentData.name)">
                     {{ contentData.name }}
                   </el-link>
                   <div class="chat-file-size">{{ fileSize }}</div>
@@ -39,6 +39,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import { vMedia, downloadMedia } from '@/utils/media';
 import { computed } from 'vue';
 import HeadImage from '@/components/common/HeadImage.vue';
 import ChatVoiceMessage from '@/components/chat/ChatVoiceMessage.vue';

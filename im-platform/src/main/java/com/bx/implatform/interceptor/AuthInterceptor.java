@@ -44,7 +44,6 @@ public class AuthInterceptor implements HandlerInterceptor {
         // 验证 token
         if (!JwtUtil.checkSign(token, jwtProperties.getAccessTokenSecret())) {
             log.error("token已失效，用户:{}", userSession.getUserName());
-            log.error("token:{}", token);
             throw new GlobalException(ResultCode.INVALID_TOKEN);
         }
         // 封禁/注销等拒绝访问标记（一次 Redis 读取）

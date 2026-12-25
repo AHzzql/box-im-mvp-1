@@ -30,7 +30,7 @@ export async function register(tag) {
   const { accessToken } = await call('/login', { userName, password, terminal: 0 });
   const { id } = await call('/user/self', null, accessToken);
   assert.ok(Number.isSafeInteger(id) && id > 0);
-  return { id, userName, nickName, request: (path, data, method) => call(path, data, accessToken, method) };
+  return { id, userName, nickName, accessToken, request: (path, data, method) => call(path, data, accessToken, method) };
 }
 export const add = (user, peer) => user.request('/friend/add?friendId=' + peer.id, {});
 export const send = (user, target, content, type = 0) =>

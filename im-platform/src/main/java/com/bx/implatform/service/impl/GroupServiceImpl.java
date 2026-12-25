@@ -23,6 +23,7 @@ import com.bx.implatform.entity.*;
 import com.bx.implatform.enums.MessageStatus;
 import com.bx.implatform.enums.MessageType;
 import com.bx.implatform.exception.GlobalException;
+import com.bx.implatform.media.MediaService;
 import com.bx.implatform.mapper.GroupMapper;
 import com.bx.implatform.service.*;
 import com.bx.implatform.session.SessionContext;
@@ -56,6 +57,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     private final GroupMemberService groupMemberService;
     private final FriendService friendsService;
     private final IMClient imClient;
+    private final MediaService media;
     private final MessageOutbox outbox;
     private final RedisTemplate<String, Object> redisTemplate;
     @Lazy
@@ -141,7 +143,7 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     public GroupVO modifyGroup(GroupVO vo) {
         UserSession session = SessionContext.getSession();
         // 校验是不是群主，只有群主能改信息
-        Group group = this.getAndCheckById(vo.getId());
+        Group group = checkGroup(lambdaQuery().eq(Group::getId, vo.getId()).last("FOR UPDATE").one());
         // 更新成员信息
         GroupMember member = groupMemberService.findByGroupAndUserId(vo.getId(), session.getUserId());
         if (Objects.isNull(member) || member.getQuit()) {
@@ -153,6 +155,13 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         groupMemberService.updateById(member);
         // 群主有权修改群基本信息
         if (group.getOwnerId().equals(session.getUserId())) {
+            if (vo.getHeadImage() == null && vo.getHeadImageThumb() == null) {
+                vo.setHeadImage(group.getHeadImage());
+                vo.setHeadImageThumb(group.getHeadImageThumb());
+            }
+            if (!Objects.equals(group.getHeadImage(),vo.getHeadImage()) || !Objects.equals(group.getHeadImageThumb(),vo.getHeadImageThumb())) {
+                media.avatar(session.getUserId(),group.getId(),vo.getHeadImage(),vo.getHeadImageThumb());
+            }
             group.setHeadImage(vo.getHeadImage());
             group.setHeadImageThumb(vo.getHeadImageThumb());
             group.setName(vo.getName());
@@ -256,7 +265,10 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     @Cacheable(key = "#groupId")
     @Override
     public Group getAndCheckById(Long groupId) {
-        Group group = super.getById(groupId);
+        return checkGroup(super.getById(groupId));
+    }
+
+    private Group checkGroup(Group group) {
         if (Objects.isNull(group)) {
             throw new GlobalException("群组不存在");
         }

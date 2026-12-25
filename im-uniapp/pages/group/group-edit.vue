@@ -6,7 +6,7 @@
 				<view class="label">群聊头像</view>
 				<view class="value"></view>
 				<image-upload v-if="isOwner" :isPermanent="true" :thumbSize="20" :onSuccess="onUnloadImageSuccess">
-					<image :src="group.headImageThumb" class="group-image"></image>
+					<media-image avatar :src="group.headImageThumb" class="group-image"></media-image>
 				</image-upload>
 				<head-image v-else class="group-image" :id="group.id" :name="group.showGroupName" :url="group.headImageThumb"
 					:size="120" @click="onShowFullImage()"></head-image>
@@ -36,6 +36,7 @@
 </template>
 
 <script>
+import { previewMedia } from '@/common/media.js'
 import { chatStore, groupStore, userStore } from '@/store/stores.js'
 
 export default {
@@ -53,9 +54,7 @@ export default {
 		onShowFullImage() {
 			let imageUrl = this.group.headImage;
 			if (imageUrl) {
-				uni.previewImage({
-					urls: [imageUrl]
-				})
+				previewMedia(imageUrl, true)
 			}
 		},
 		modifyGroup() {

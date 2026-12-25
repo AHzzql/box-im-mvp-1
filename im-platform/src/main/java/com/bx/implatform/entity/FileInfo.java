@@ -64,4 +64,6 @@ public class FileInfo {
      * 文件MD5哈希值
      */
     private String md5;
+
+    private String lifecycle;
 }

@@ -1,0 +1,122 @@
+// 只在独立检查栈创建本轮样本，不删除历史文件，不更改存储策略。
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { setTimeout as wait } from 'node:timers/promises';
+import { register, root, send, add, sql } from './fixture.mjs';
+
+const [a,b,c] = await Promise.all(['Ma','Mb','Mc'].map(register));
+await add(a,b);
+await add(a,c);
+const group = await a.request('/group/new', { userIds:[b.id] });
+const groupId = group.id;
+const key = () => randomUUID().replaceAll('-','');
+const logo = readFileSync(new URL('../im-web/public/logo.png', import.meta.url));
+const imageBytes = () => Buffer.concat([logo,Buffer.from(key())]);
+const upload = async (user, bytes, image = false, size = 20) => {
+  const form = new FormData();
+  form.set('file',new Blob([bytes],{type:image?'image/png':'text/plain'}),image?'照片.png':'记录.txt');
+  const res = await user.request(image?'/image/upload?isPermanent=false&thumbSize='+size:'/file/upload',form);
+  return image ? res : {url:res,name:'记录.txt',size:bytes.length};
+};
+const get = async (user,url,status,bytes) => {
+  assert.equal(new URL(url).origin, root);
+  const res = await fetch(url,{headers:user?{accessToken:user.accessToken}:{},redirect:'error'});
+  assert.equal(res.status,status,url);
+  if (status === 200) {
+    assert.match(res.headers.get('cache-control'),/no-store/);
+    const body = Buffer.from(await res.arrayBuffer());
+    if (bytes) assert.deepEqual(body,bytes);
+    else assert.ok(body.length>0);
+  }
+};
+const fid = url => {
+  assert.match(new URL(url).pathname,/^\/box-im\/(file|image)\/\d+\/\d+\.(txt|png)$/);
+  const id=sql("SELECT id FROM im_file_info WHERE file_path='"+url+"'");
+  assert.match(id,/^\d+$/);
+  return id;
+};
+const bytes = Buffer.from(key());
+const file = await upload(a,bytes);
+const id = fid(file.url);
+await get(null,file.url,401);
+await get(a,file.url,200,bytes);
+await get(b,file.url,403);
+await get(c,file.url+'?avatar=true',403);
+const direct = spawnSync('docker',['exec','boxim-mvp-1-check-web-1','wget','-S','-O','/dev/null','http://minio:9000'+new URL(file.url).pathname],{encoding:'utf8'});
+assert.match(direct.stderr,/403 Forbidden/);
+console.log('PASS 未绑定仅上传者预览；未登录、他人和直接匿名访问 MinIO 均被拒绝');
+
+const localId=key(), target={recvId:b.id};
+const sendFile = data => a.request('/message/private/send',{...target,type:2,localId,content:JSON.stringify(data)});
+await assert.rejects(sendFile({...file,size:file.size+1}),/附件大小/);
+assert.equal(sql(`SELECT COUNT(*) FROM im_send_request WHERE sender_id=${a.id} AND local_id='${localId}'`),'0');
+assert.equal(sql(`SELECT bound_at IS NULL FROM im_file_upload WHERE file_id=${id} AND user_id=${a.id}`),'1');
+const m = await sendFile(file);
+assert.equal((await sendFile(file)).id,m.id);
+assert.equal(sql(`SELECT file_id FROM im_private_message WHERE id=${m.id}`),id);
+assert.equal(sql(`SELECT COUNT(*) FROM im_message_outbox WHERE private_message_id=${m.id}`),'1');
+await get(b,file.url,200,bytes);
+await get(c,file.url,403);
+await assert.rejects(send(b,{recvId:a.id},JSON.stringify(file),2),/先上传/);
+await assert.rejects(send(a,target,JSON.stringify({originUrl:file.url,thumbUrl:file.url}),1),/不匹配/);
+await b.request('/message/private/deleteMessage',{chatId:a.id,messageIds:[m.id]},'DELETE');
+await get(b,file.url,403);
+await get(a,file.url,200,bytes);
+await a.request('/message/private/recall/'+m.id,null,'DELETE');
+await get(a,file.url,403);
+console.log('PASS 大小伪造回滚、同键重试只绑定一次、禁止转用他人地址、私聊个人删除及撤回');
+
+const imgBytes=imageBytes();
+const img=await upload(a,imgBytes,true);
+assert.notEqual(img.originUrl,img.thumbUrl);
+await assert.rejects(send(a,{groupId},JSON.stringify({...img,thumbUrl:file.url}),1),/不匹配/);
+await assert.rejects(send(a,{groupId},JSON.stringify({...img,originUrl:'https://invalid.example/file'}),1),/先上传/);
+await assert.rejects(c.request('/user/update',{...await c.request('/user/self'),headImage:img.originUrl,headImageThumb:img.thumbUrl},'PUT'),/先上传/);
+const gm=await send(a,{groupId},JSON.stringify(img),1);
+assert.equal(sql('SELECT file_id FROM im_group_message WHERE id='+gm.id),fid(img.originUrl));
+await get(b,img.originUrl,200,imgBytes);
+await get(b,img.thumbUrl,200);
+await get(c,img.thumbUrl,403);
+await get(c,img.originUrl+'?avatar=true',403);
+const small=await upload(a,imageBytes(),true,90);
+assert.equal(small.originUrl,small.thumbUrl);
+const avatar = {headImage:small.originUrl,headImageThumb:small.thumbUrl};
+await a.request('/group/modify',{...group,...avatar},'PUT');
+await get(c,small.originUrl+'?avatar=true',403);
+await get(b,small.originUrl+'?avatar=true',200);
+await get(b,small.originUrl,403);
+assert.equal(sql('SELECT avatar_file_id FROM im_group WHERE id='+groupId),fid(small.originUrl));
+
+await wait(20);
+await a.request('/group/invite',{groupId,friendIds:[c.id]});
+assert.deepEqual(await c.request('/message/group/history',{groupId,seqNos:[gm.seqNo]}),[]);
+await get(c,img.originUrl,403);
+await get(c,img.thumbUrl,403);
+const newer=await send(a,{groupId},JSON.stringify(img),1);
+await get(c,img.originUrl,200,imgBytes);
+await c.request('/message/group/deleteChat',{chatId:groupId},'DELETE');
+await get(c,img.originUrl,403);
+await get(b,img.thumbUrl,200);
+await a.request('/message/group/recall/'+newer.id,null,'DELETE');
+await get(b,img.originUrl,200,imgBytes);
+await a.request('/message/group/recall/'+gm.id,null,'DELETE');
+await get(b,img.originUrl,403);
+console.log('PASS 群聊入群边界、整会话删除、原图缩略图配对、共享对象可见引用与最后一条撤回');
+
+const shared=Buffer.from(key());
+const [first,second]=await Promise.all([upload(a,shared),upload(b,shared)]);
+assert.equal(first.url,second.url);
+const sharedId=fid(first.url);
+assert.equal(sql('SELECT COUNT(*) FROM im_file_upload WHERE file_id='+sharedId),'2');
+await send(b,{recvId:a.id},JSON.stringify(second),2);
+await get(c,second.url,403);
+await a.request('/user/update',{...await a.request('/user/self'),...avatar},'PUT');
+assert.equal(sql('SELECT avatar_file_id FROM im_user WHERE id='+a.id),fid(small.originUrl));
+assert.equal(sql('SELECT is_permanent FROM im_file_info WHERE id='+fid(small.originUrl)),'1');
+await send(a,target,JSON.stringify(small),1);
+await get(b,small.originUrl,200);
+await get(c,small.originUrl+'?avatar=true',200);
+await get(c,small.originUrl,403);
+console.log('PASS 两人并发上传复用一份对象、各自绑定；小图共用缩略图，个人和群头像独立授权与永久保护；公开头像不授予私聊附件读取权');

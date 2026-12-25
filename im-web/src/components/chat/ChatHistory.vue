@@ -50,7 +50,7 @@
                     @contextmenu.prevent="onRclickItem($event, showMinIdx + idx)"
                     @dblclick="onDblclickItem(showMinIdx + idx)"
                     @click="onClickItem(showMinIdx + idx)">
-                    <img class="image" :src="parseContent(message).thumbUrl" loading="lazy" @click.stop="showFullImageBox(message)" />
+                    <img class="image" v-media="parseContent(message).thumbUrl" loading="lazy" @click.stop="showFullImageBox(message)" />
                     <span class="upload-text">{{ showName(message) }} {{ '上传于' }} {{ toTimeText(Number(message.sendTime), true) }}</span>
                   </div>
                 </div>
@@ -95,6 +95,7 @@
   </el-drawer>
 </template>
 <script setup lang="ts">
+import { vMedia } from '@/utils/media';
 import { computed, nextTick, ref } from 'vue';
 import { Search } from '@element-plus/icons-vue';
 import ChatHistoryItem from '@/components/chat/ChatHistoryItem.vue';

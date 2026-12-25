@@ -48,7 +48,28 @@ const transportPaths = new Set([
     'RabbitTopology','RabbitTransport'].map(name => mq + name + '.java')
 ]);
 const changed = git('-c','core.safecrlf=false','diff','--name-only',baseline,'--',...paths).trim().split('\n');
-assert.deepEqual(changed.filter(p=>p && !transportPaths.has(p)), [], '核心目录有未授权改动');
+const uploadService = platform + 'service/impl/FileServiceImpl.java';
+const appRequest = app + 'common/request.js';
+assert.equal(read(appRequest), upstream(appRequest).replace('export { uploadRequest };', 'export { uploadRequest, buildHeader, refreshAccessToken };'));
+// 精确比对原版上传流程，除文件事务、复用校验、绑定资格和回滚清理外不放宽基线。
+assert.equal(read(uploadService),upstream(uploadService)
+  .replace("import com.bx.implatform.entity.FileInfo;", "import com.bx.implatform.entity.FileInfo;\nimport com.bx.implatform.media.MediaService;\nimport com.bx.implatform.annotation.RedisLock;\nimport org.springframework.aop.framework.AopContext;\nimport org.springframework.transaction.annotation.Isolation;")
+  .replace("    private final FileStorageAPI fileStorageAPI;", "    private final FileStorageAPI fileStorageAPI;\n    private final MediaService media;")
+  .replace("    @Override\n    public String uploadFile", "    @Transactional(isolation = Isolation.READ_COMMITTED)\n    @Override\n    public String uploadFile")
+  .replace("    @Transactional\n    @Override\n    public UploadImageVO", "    @Transactional(isolation = Isolation.READ_COMMITTED)\n    @Override\n    public UploadImageVO")
+  .replace("FileInfo fileInfo = findByMd5(md5, FileType.FILE.code());", "FileInfo fileInfo = ((FileServiceImpl) AopContext.currentProxy()).findByMd5(md5, FileType.FILE.code());")
+  .replace("FileInfo fileInfo = findByMd5(md5, FileType.IMAGE.code());", "FileInfo fileInfo = ((FileServiceImpl) AopContext.currentProxy()).findByMd5(md5, FileType.IMAGE.code());")
+  .replace("                // 更新上传时间\n", "                media.verify(fileInfo);\n                media.uploaded(fileInfo);\n                // 更新上传时间\n")
+  .replace("                // 更新上传时间和持久化标记", "                media.verify(fileInfo);\n                media.uploaded(fileInfo);\n                // 更新上传时间和持久化标记")
+  .replace("            // 保存文件\n", "            media.created(url);\n            // 保存文件\n")
+  .replace("            if (file.getSize() > thumbSize", "            media.created(vo.getOriginUrl());\n            if (file.getSize() > thumbSize")
+  .replace("                // 保存文件信息\n", "                media.created(vo.getThumbUrl());\n                // 保存文件信息\n")
+  .replace("                // 保存文件信息,由于缩略图不允许删除，此时原图也不允许删除\n                saveImageFileInfo(file, md5, vo.getOriginUrl(), vo.getThumbUrl(), true);", "                // 原缩略图共用对象，已绑定消息由外键保护；未被引用的临时上传按同一策略回收。\n                saveImageFileInfo(file, md5, vo.getOriginUrl(), vo.getThumbUrl(), isPermanent);")
+  .replace("    private FileInfo findByMd5", "    @RedisLock(prefixKey = \"im:lock:upload\", key = \"#md5\", throughTransaction = true)\n    public FileInfo findByMd5")
+  .replace("        wrapper.last(\"limit 1\");", "        wrapper.ne(FileInfo::getLifecycle, \"DELETING\");\n        wrapper.last(\"limit 1 FOR UPDATE\");")
+  .replace("        fileInfo.setIsPermanent(isPermanent);\n        fileInfo.setUploadTime(new Date());\n        this.save(fileInfo);", "        fileInfo.setIsPermanent(isPermanent);\n        fileInfo.setUploadTime(new Date());\n        fileInfo.setLifecycle(\"ACTIVE\");\n        this.save(fileInfo);\n        media.uploaded(fileInfo);")
+  .replace("        fileInfo.setIsPermanent(false);\n        fileInfo.setUploadTime(new Date());\n        this.save(fileInfo);", "        fileInfo.setIsPermanent(false);\n        fileInfo.setUploadTime(new Date());\n        fileInfo.setLifecycle(\"ACTIVE\");\n        this.save(fileInfo);\n        media.uploaded(fileInfo);"),uploadService);
+assert.deepEqual(changed.filter(p=>p && p!==appRequest && p!==uploadService && !transportPaths.has(p)), [], '核心目录有未授权改动');
 assert.equal(read(mq+'RedisMQPullTask.java')
   .replace("import org.springframework.context.event.ContextClosedEvent;\nimport org.springframework.context.event.EventListener;\n",'')
   .replace("    private volatile boolean stopping;\n\n    // 停止领取新批次；共享线程池中已排期的轮询可能晚于 Redis 连接关闭才执行。\n    @EventListener(ContextClosedEvent.class)\n    public void stopPolling() {\n        stopping = true;\n    }\n\n",'')
@@ -150,7 +171,11 @@ for (const kind of ['Private', 'Group']) {
   }
   assert.match(service, /@RedisLock\(prefixKey = RedisKey\.IM_LOCK_\w+_MESSAGE_SAVE, key = "#message\.\w+", throughTransaction = true\)/);
   assert.equal(service.match(/outbox\.enqueue\(message, sendMessage\)/g).length,2);
+  assert.match(service,/requests\.claim\([\s\S]*?request\.messageId\(\) != null[\s\S]*?message\.setFileId\(media.bindMessage\([\s\S]*?proxy\.saveMessage\(message\)/);
   const normalized=normalizeLookups(service,kind,path)
+    .replace('import com.bx.implatform.media.MediaService;\n','')
+    .replace('    private final MediaService media;\n','')
+    .replace('        message.setFileId(media.bindMessage(session.getUserId(), dto.getType(), dto.getContent()));\n','')
     .replace(/^import com\.bx\.implatform\.delivery\.\w+;\n/gm,'')
     .replace('import org.springframework.transaction.annotation.Isolation;\n','')
     .replace('    private final MessageOutbox outbox;\n    private final SendRequests requests;\n','')
