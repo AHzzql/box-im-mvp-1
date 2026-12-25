@@ -2,9 +2,9 @@
 
 基线：`course-im` 的 `4bb4c0ff5cd2d13077c9178bb1d285ebb2c9c16d`，独立 Git 工作树。没有合并旧 `feature/mvp` 的业务代码。原版 18082、旧开发版 18083 不参与构建、初始化或回归。本分支原运行实例使用 18084，新版在独立检查栈 [18085](http://127.0.0.1:18085/) 运行。README.md 是上游说明，不是本分支的服务地址。
 
-## 本机启动（仅适用于全新库或已完成 05 升级的库）
+## 本机启动（仅适用于全新库或已完成 05、06 升级的库）
 
-**现场 18084 尚未执行 05，不要直接重建后端。** 原六服务默认走 Redis。新增 RabbitMQ 使用独立叠加配置，切换条件和独立检查命令见下文。
+**现场 18084 尚未执行 05、06，不要直接重建后端。** 原六服务默认走 Redis。新增 RabbitMQ 使用独立叠加配置，切换条件和独立检查命令见下文。
 
 在本工作树根目录运行。已部署的环境保留 `.env` 和三个数据卷。不要在原版或 18083 目录运行这些命令。
 
@@ -65,6 +65,24 @@ docker compose ps
 
 04 的索引会增加写入与存储成本；索引本身不提供发送幂等。此样本中，额外测试的会话加主键、发送者加主键索引未稳定降低主要补拉查询的扫描量，未上线。没有强制指定执行计划、拆分查询、修改游标或缩小补拉范围。
 
+## 消息历史与离线增量（仅检查栈 18085 已升级）
+
+对照作者的 [08 离线消息](https://www.yuque.com/u1475064/mufu2a/rkwzwtvk90m0df7e)、[10 消息可靠性、顺序与唯一性](https://www.yuque.com/u1475064/mufu2a/gwyuh6g99olp1e4r) 及 `4bb4c0ff`。两端从本地库分别取私聊、群聊的最大消息主键，登录和重连时增量拉取，补拉期间缓冲实时消息，进入会话后按序号补页。原作者保证会话内局部有序，不保证所有会话按提交顺序排列。私聊原注释为一个月，实际与群聊、历史查询共用 60 天常量，本次未改变查询窗口长度或数据清理规则。
+
+- **历史查询**：[私聊](im-platform/src/main/java/com/bx/implatform/service/impl/PrivateMessageServiceImpl.java) 和 [群聊](im-platform/src/main/java/com/bx/implatform/service/impl/GroupMessageServiceImpl.java) 保留本地标识、指定序号、序号区间的优先级，以及原排序、100 条上限、入群和退群时间、删除可见性。序号页在各 10 万条临时样本中都只访问 100 行，未改分页或增加消息表索引。群历史仍读取本人已读位置；与原版离线处理一样，只在遇到本人发出的回执消息时读取一次全群位置。独占检查时，普通页、他人回执页、本人两条回执页的 Redis `HGETALL` 增量分别为 0、0、1，后者两条已读人数均为 1。
+- **删除记录**：[06 脚本](db/06-deletion-lookup.sql) 将 `im_message_deletion` 的 `idx_user_id` 替换成 `idx_deletion_chat(user_id,chat_type,chat_id,message_id)`，保留左前缀，索引数量不变，单项变宽。原检查表升级时没有删除记录，下表来自 [同一组 10,000 条临时样本](tests/deletion-plan.mjs) 的 `EXPLAIN ANALYZE`，逐行比较结果相同；不代表实际耗时或生产吞吐。未更改删除业务或增加唯一性规则。
+
+| 删除记录访问路径 | 原访问行数 | 新访问行数 |
+| --- | ---: | ---: |
+| 私聊 / 群聊单会话历史 | 各 1,000 | 各 10 |
+| 离线同步按用户与会话类型 | 1,000 | 500 |
+| 判断两条消息是否已删除 | 1,000 | 2 |
+
+- **大批量离线**：保留各自最近 10,000 条和 Redis 批读低频会话末条。主查询满页且有未覆盖会话时，若该会话缓存缺失或超过本轮主查询最大主键，[补偿查询](im-platform/src/main/java/com/bx/implatform/service/impl/OfflineMessageHeads.java) 每批最多 256 个会话，在同一时间窗及 `(有效下界, 本轮主查询最大主键]` 内按会话取 `MAX(id)`，再按会话和主键读取正文。复用原有身份与删除过滤，不把历史快照回填 Redis。命中的正常缓存不增加聚合查询。群聊仍用时间索引和 30 分钟缓存缩小主键范围，取严格早于下界的最后一条作为界外记录，主查询再按实际发送时间（含下界）过滤。
+- **边界**：限制的是本轮末条补偿，不是全局快照。未改变两端游标、实时推送、发送队列、会话锁、发号、发件箱、媒体处理或消息协议。未处理缓存值合法但早于真实末条的情形；原版时间窗映射仍依赖发送时间与主键顺序大致一致。不同会话的事务可能先分配较小主键、后提交，本轮未验证或解决这种跨会话提交顺序问题。原三类群补拉样本加时间过滤后结果和访问行数不变，跨群和私聊样本仍各访问 80,000 行。
+- **验证**：[历史和冷缓存](tests/history.mjs) 在新会话中导入没有末条缓存的消息，未清空 Redis；单条删除、清空后新消息、对方可见性、群成员过滤、增量下界及末尾空页通过。[热缓存双端回归](tests/dual.mjs) 使用原发送链路。冷热两组均返回每类 10,000 + 1 条，电脑和手机网页均在进入低频会话后再取前条。真实事务检查 24 项通过，包括 [缓存领先、下一轮取回、时间边界](im-platform/src/test/java/com/bx/implatform/service/impl/OfflineMessageHeadsProbe.java)。两端原版对照、原生存储驱动、约束、并发幂等、私群与系统消息队列回归通过。未做真机或服务故障注入。
+- **迁移 / 回退**：只对 18085 的既有检查卷单独执行了 06，部署前后核对结构和数量。非空库先停写、备份、确认旧索引存在且新索引不存在，再单次执行 06，核对表内容及索引顺序。回退 06 仅需 `ALTER TABLE im_message_deletion DROP INDEX idx_deletion_chat, ADD INDEX idx_user_id(user_id);`。查询逻辑可单独退回本阶段之前的后端；不要删除 05 的请求和投递表。
+
 ## 发送事务与可恢复投递（从 9e5ae3a2 分阶段实施）
 
 - [05-message-delivery.sql](db/05-message-delivery.sql) 增加 `im_send_request` 与 `im_message_outbox`，共 11 表、12 外键。仅对启用后新提交的请求去重。旧消息没有过滤前原文，不猜测摘要、不回放旧库。**非空库先停写、备份并核对两张表不存在，再执行一次 05，核对表及外键后才能启用新后端**。当前 18084 环境尚未升级，请勿直接将新镜像连到旧库。
@@ -90,7 +108,7 @@ docker compose ps
 ### 本机启动与切换条件
 
 - RabbitMQ 4.4.2 管理版：[叠加配置](deploy/compose.rabbit.yaml)。本机消息端口 15674，管理端口 25674，虚拟主机 `boxim`，本地账号 `admin`，口令取 `BOXIM_MQ_PASSWORD`（本机未设置时为 `123456`）。仅绑定回环地址。检查环境另用 15675、25675。已存在的 15673 属于其他项目，不使用。
-- 全新空卷会运行 01 至 05。旧卷**不会**自动执行 05；先确认项目、备份数据库及记录旧镜像、停写并排空两侧队列、核对 03/04 已生效及 05 尚未执行，再单独导入 [05](db/05-message-delivery.sql)。比较原九表的数量及内容、确认新表初始为空、12 条外键和原媒体都正常。不得删除原卷强制初始化。下面是新环境或已完成迁移的命令，不是自动升级脚本。
+- 全新空卷会运行 01 至 06。旧卷**不会**自动执行 05、06；先确认项目、备份数据库及记录旧镜像、停写并排空两侧队列、核对 03/04 已生效及 05 尚未执行，再单独导入 [05](db/05-message-delivery.sql)。比较原九表的数量及内容、确认新表初始为空、12 条外键和原媒体都正常。确认 05 完成后，按上文的索引迁移步骤执行尚未应用的 [06](db/06-deletion-lookup.sql)。不得删除原卷强制初始化。下面是新环境或已完成迁移的命令，不是自动升级脚本。
 - 正常切换前停止外部发送并等待发件箱无 `pending=1`，检查待切换的 Redis 消息及结果列表没有积压、RabbitMQ 无就绪或未确认消息且隔离队列为空。按类别停旧启新，业务端与推送端使用同一组开关。恢复发送前确认两端、网关和各队列消费者都正常。原网关会随业务或推送容器替换而重启，避免沿用旧容器地址。
 
 ```powershell
@@ -166,16 +184,18 @@ mqck up -d --no-build --wait --wait-timeout 180
 node tests/integrity.mjs --fixtures
 node tests/directory-plan.mjs --fixtures
 node tests/message-plan.mjs --fixtures
+node tests/deletion-plan.mjs --fixtures
 mqck run --rm --no-deps -T transaction-check
 node tests/send.mjs --fixtures --isolated
 node tests/rabbit.mjs --fixtures --isolated
 node tests/system.mjs --fixtures --isolated
+node tests/history.mjs --fixtures --isolated
 node tests/dual.mjs --fixtures --isolated --large
 mqck down
 Remove-Item Env:BOXIM_AMQP_PORT, Env:BOXIM_MANAGEMENT_PORT, Env:BOXIM_SYSTEM_RABBIT
 ```
 
-首次切换或连续运行时，先确认每条启用的主队列恰好有一个消费者、管理统计已刷新，且没有其他写入再逐项运行。切回原系统通道时须先排空，再设置 `$env:BOXIM_SYSTEM_RABBIT='false'`，重新运行 `mqck up` 和 `tests/system.mjs`。`--reference` 用于对照未修正群主版本的原版，不是现版通过条件。大样本由测试会话批量入库，低频会话通过真实发送链路写入；不可把测试卷作为演示数据卷。原生资源也可用 `docker build -f deploy/Web.Dockerfile --target native-output --output type=local,dest=.local/native .` 单独导出，使用 18084 而非检查端口。
+首次切换或连续运行时，先确认每条启用的主队列恰好有一个消费者、管理统计已刷新，且没有其他写入再逐项运行。切回原系统通道时须先排空，再设置 `$env:BOXIM_SYSTEM_RABBIT='false'`，重新运行 `mqck up` 和 `tests/system.mjs`。`--reference` 用于对照未修正群主版本的原版，不是现版通过条件。大样本由测试会话批量入库；双端用例的低频会话通过真实发送链路写入，冷缓存用例的低频会话仅写入检查库；不可把测试卷作为演示数据卷。原生资源也可用 `docker build -f deploy/Web.Dockerfile --target native-output --output type=local,dest=.local/native .` 单独导出，使用 18084 而非检查端口。
 
 ## 尚未调整或验证
 

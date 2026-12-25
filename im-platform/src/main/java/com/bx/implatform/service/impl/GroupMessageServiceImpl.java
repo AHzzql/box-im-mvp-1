@@ -185,6 +185,8 @@ public class GroupMessageServiceImpl extends ServiceImpl<GroupMessageMapper, Gro
         if (!groupIds.isEmpty()) {
             LambdaQueryWrapper<GroupMessage> wrapper = Wrappers.lambdaQuery();
             wrapper.gt(finalMinId > 0, GroupMessage::getId, finalMinId);
+            // 时间下界缓存只缩小主键范围，不能替代与历史查询一致的实际时间校验。
+            wrapper.ge(GroupMessage::getSendTime, minDate);
             wrapper.in(GroupMessage::getGroupId, groupIds);
             wrapper.orderByDesc(GroupMessage::getId);
             wrapper.last("limit " + Constant.MAX_OFFLINE_MESSAGE_SIZE);
@@ -192,7 +194,7 @@ public class GroupMessageServiceImpl extends ServiceImpl<GroupMessageMapper, Gro
         }
         // 保证每个会话至少会拉到一条消息
         if (messages.size() >= Constant.MAX_OFFLINE_MESSAGE_SIZE) {
-            messages = appendLastMessageInConversation(groupIds, messages, finalMinId);
+            messages = appendLastMessageInConversation(groupIds, messages, finalMinId, minDate);
         }
         // 查询退群前的消息
         Date minQuitTime = minDate;
@@ -395,7 +397,7 @@ public class GroupMessageServiceImpl extends ServiceImpl<GroupMessageMapper, Gro
         String key = StrUtil.join(":", RedisKey.IM_GROUP_READED_POSITION, dto.getGroupId());
         Object o = redisTemplate.opsForHash().get(key, session.getUserId().toString());
         long readedMaxId = Objects.isNull(o) ? -1 : Long.parseLong(o.toString());
-        Map<Object, Object> maxIdMap = redisTemplate.opsForHash().entries(key);
+        Map<Object, Object> maxIdMap = null;
         List<GroupMessageVO> vos = new ArrayList<>();
         // 转换vo
         for (GroupMessage m : messages) {
@@ -408,6 +410,9 @@ public class GroupMessageServiceImpl extends ServiceImpl<GroupMessageMapper, Gro
             }
             // 回执消息填充已读人数
             if (m.getReceipt() && m.getSendId().equals(session.getUserId())) {
+                if (Objects.isNull(maxIdMap)) {
+                    maxIdMap = redisTemplate.opsForHash().entries(key);
+                }
                 int count = getReadedUserIds(maxIdMap, m.getId(), m.getSendId()).size();
                 vo.setReadedCount(count);
             }
@@ -546,7 +551,7 @@ public class GroupMessageServiceImpl extends ServiceImpl<GroupMessageMapper, Gro
         }
         LambdaQueryWrapper<GroupMessage> wrapper = Wrappers.lambdaQuery();
         wrapper.select(GroupMessage::getId);
-        wrapper.le(GroupMessage::getSendTime, minDate);
+        wrapper.lt(GroupMessage::getSendTime, minDate);
         wrapper.orderByDesc(GroupMessage::getSendTime);
         wrapper.orderByDesc(GroupMessage::getId);
         wrapper.last("limit 1");
@@ -558,7 +563,7 @@ public class GroupMessageServiceImpl extends ServiceImpl<GroupMessageMapper, Gro
         return message.getId();
     }
 
-    List<GroupMessage> appendLastMessageInConversation(Set<Long> groupIds, List<GroupMessage> messages, Long minId) {
+    List<GroupMessage> appendLastMessageInConversation(Set<Long> groupIds, List<GroupMessage> messages, Long minId, Date minDate) {
         groupIds = new HashSet<>(groupIds);
         Set<Long> existIds = messages.stream().map(GroupMessage::getGroupId).collect(Collectors.toSet());
         // 移除已经拉到消息的会话
@@ -566,17 +571,16 @@ public class GroupMessageServiceImpl extends ServiceImpl<GroupMessageMapper, Gro
         if (groupIds.isEmpty()) {
             return messages;
         }
-        List<String> keys = groupIds.stream().map(this::buildMaxMessageIdKey).collect(Collectors.toList());
-        List<Object> maxMessageIds = redisTemplate.opsForValue().multiGet(keys);
-        maxMessageIds =
-                maxMessageIds.stream().filter(id -> !Objects.isNull(id) && Long.parseLong(id.toString()) > minId)
-                        .collect(Collectors.toList());
+        List<Long> conversations = new ArrayList<>(groupIds);
+        List<String> keys = conversations.stream().map(this::buildMaxMessageIdKey).collect(Collectors.toList());
+        List<Long> maxMessageIds = OfflineMessageHeads.resolve(getBaseMapper(), "group_id", conversations,
+                redisTemplate.opsForValue().multiGet(keys), minId, messages.get(0).getId(), minDate);
         if (maxMessageIds.isEmpty()) {
             return messages;
         }
         LambdaQueryWrapper<GroupMessage> wrapper = Wrappers.lambdaQuery();
-        Date minDate = DateUtils.addDays(new Date(), Math.toIntExact(-Constant.MAX_OFFLINE_MESSAGE_DAYS));
         wrapper.ge(GroupMessage::getSendTime, minDate);
+        wrapper.in(GroupMessage::getGroupId, conversations);
         wrapper.in(GroupMessage::getId, maxMessageIds);
         List<GroupMessage> lastMessages = this.list(wrapper);
         messages.addAll(lastMessages);

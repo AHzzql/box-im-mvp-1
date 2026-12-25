@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
-import { root, register, send, add, password, sql } from './fixture.mjs';
+import { root, register, send, add, password, sql, appendHistory } from './fixture.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const [a, b, c] = await Promise.all(['Lin', 'Su', 'Lu'].map(register));
 
@@ -281,17 +281,7 @@ try {
     const quiet = await send(c, { recvId: a.id }, '低频私聊末条');
     await send(c, { groupId: low.id }, '低频群前条');
     const quietGroup = await send(c, { groupId: low.id }, '低频群末条');
-    const pair = [a.id, b.id].sort((x, y) => x - y).join('_');
-    // 只向本轮独有的两条测试会话追加历史，之后不再调用这些会话的发号接口。
-    sql(`CREATE TEMPORARY TABLE batch(n INT PRIMARY KEY);
-       INSERT INTO batch WITH RECURSIVE nums(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM nums WHERE n<100)
-       SELECT x.n*101+y.n+1 FROM nums x CROSS JOIN nums y WHERE x.n*101+y.n<10012;
-       SET @p=(SELECT MAX(seq_no) FROM im_private_message WHERE conv_key='${pair}');
-       SET @g=(SELECT MAX(seq_no) FROM im_group_message WHERE group_id=${groupId});
-       INSERT INTO im_private_message(local_id,seq_no,send_id,recv_id,conv_key,content,type,status)
-       SELECT CONCAT('priv',n),@p+n,${b.id},${a.id},'${pair}',CONCAT('私批次',n),0,0 FROM batch ORDER BY n;
-       INSERT INTO im_group_message(local_id,seq_no,send_id,group_id,content,type)
-       SELECT CONCAT('grp',n),@g+n,${b.id},${groupId},CONCAT('群批次',n),0 FROM batch ORDER BY n;`);
+    appendHistory(a, b, groupId);
     for (const [kind, last, prefix] of [
       ['private', quiet, '私批次'],
       ['group', quietGroup, '群批次']

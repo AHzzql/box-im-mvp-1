@@ -163,7 +163,7 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         UserSession session = SessionContext.getSession();
         // 获取当前用户的消息
         LambdaQueryWrapper<PrivateMessage> wrapper = Wrappers.lambdaQuery();
-        // 只能拉取最近1个月的消息
+        // 与历史查询使用相同的离线时间窗口
         Date minDate = DateUtils.addDays(new Date(), Math.toIntExact(-Constant.MAX_OFFLINE_MESSAGE_DAYS));
         wrapper.gt(PrivateMessage::getId, minId);
         wrapper.ge(PrivateMessage::getSendTime, minDate);
@@ -174,7 +174,7 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         List<PrivateMessage> messages = this.list(wrapper);
         // 保证每个会话至少会拉到一条消息
         if (messages.size() >= Constant.MAX_OFFLINE_MESSAGE_SIZE) {
-            messages = appendLastMessageInConversation(messages, minId);
+            messages = appendLastMessageInConversation(messages, minId, minDate);
         }
         List<MessageDeletion> deletions =
                 messageDeletionService.findByChatType(session.getUserId(), ChatType.PRIVATE.getCode());
@@ -414,7 +414,7 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         }
     }
 
-    List<PrivateMessage> appendLastMessageInConversation(List<PrivateMessage> messages, Long minId) {
+    List<PrivateMessage> appendLastMessageInConversation(List<PrivateMessage> messages, Long minId, Date minDate) {
         UserSession session = SessionContext.getSession();
         List<Long> fIds = friendService.findFriendIds();
         Set<Long> existIds = messages.stream().map(m -> getFriendId(session, m)).collect(Collectors.toSet());
@@ -425,16 +425,15 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         }
         List<String> keys =
                 fIds.stream().map(id -> buildMaxMessageIdKey(session.getUserId(), id)).collect(Collectors.toList());
-        List<Object> maxMessageIds = redisTemplate.opsForValue().multiGet(keys);
-        maxMessageIds =
-                maxMessageIds.stream().filter(id -> !Objects.isNull(id) && Long.parseLong(id.toString()) > minId)
-                        .collect(Collectors.toList());
+        List<String> conversations = fIds.stream().map(id -> ConvUtil.buildConvKey(session.getUserId(), id)).toList();
+        List<Long> maxMessageIds = OfflineMessageHeads.resolve(getBaseMapper(), "conv_key", conversations,
+                redisTemplate.opsForValue().multiGet(keys), minId, messages.get(0).getId(), minDate);
         if (maxMessageIds.isEmpty()) {
             return messages;
         }
         LambdaQueryWrapper<PrivateMessage> wrapper = Wrappers.lambdaQuery();
-        Date minDate = DateUtils.addDays(new Date(), Math.toIntExact(-Constant.MAX_OFFLINE_MESSAGE_DAYS));
         wrapper.ge(PrivateMessage::getSendTime, minDate);
+        wrapper.in(PrivateMessage::getConvKey, conversations);
         wrapper.in(PrivateMessage::getId, maxMessageIds);
         List<PrivateMessage> lastMessages = this.list(wrapper);
         messages.addAll(lastMessages);

@@ -8,8 +8,10 @@ import com.bx.implatform.IMPlatformApp;
 import com.bx.implatform.contant.RedisKey;
 import com.bx.implatform.dto.GroupMessageDTO;
 import com.bx.implatform.dto.PrivateMessageDTO;
+import com.bx.implatform.mapper.GroupMessageMapper;
 import com.bx.implatform.service.GroupMessageService;
 import com.bx.implatform.service.PrivateMessageService;
+import com.bx.implatform.service.impl.OfflineMessageHeadsProbe;
 import com.bx.implatform.session.UserSession;
 import com.bx.implatform.util.ConvUtil;
 import com.bx.implatform.vo.PrivateMessageVO;
@@ -79,7 +81,7 @@ public final class TransactionProbe {
             room.setType(0);
             room.setLocalId(groupLocal);
             room.setContent("事务内群聊");
-            app.getBean(GroupMessageService.class).sendMessage(room);
+            var groupMessage = app.getBean(GroupMessageService.class).sendMessage(room);
             String conv = ConvUtil.buildConvKey(a,b);
             Object[] params = {localId,groupLocal,localId,groupLocal,"P:"+conv,"G:"+group};
             check(db.queryForObject(totals, Integer.class, params) == 6, "事务内两组请求、消息、投递记录齐全");
@@ -88,6 +90,7 @@ public final class TransactionProbe {
             check(locks.getLock(RedisKey.IM_LOCK_PRIVATE_MESSAGE_SAVE+":"+conv).isHeldByCurrentThread(),
                     "外层事务完成前仍持有原会话锁");
             verifyResults(app, db, message, a, b);
+            OfflineMessageHeadsProbe.verify(db, app.getBean(GroupMessageMapper.class), group, groupMessage.getId());
 
             // 只领取本连接的未提交样本，不向外发送消息。
             var work = outbox.claim();

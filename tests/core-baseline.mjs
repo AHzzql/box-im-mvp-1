@@ -108,7 +108,34 @@ function same(path, first, after) {
   assert.equal(source, block(upstream(path), first, after), path + ': ' + first);
   return source;
 }
-// 只有下列事务接缝可以变化；移除接缝后逐字比较整个原版服务，而不是豁免整个文件。
+// 只撤销本轮的查询差异后逐行对照。主查询、历史条件优先级、删除和入群判定仍与原版比较。
+function normalizeLookups(source,kind,path) {
+  const original = upstream(path);
+  const privateChat = kind === 'Private';
+  const column = privateChat ? 'conv_key' : 'group_id';
+  const message = kind+'Message';
+  const middle = '        List<Long> maxMessageIds = OfflineMessageHeads.resolve(getBaseMapper(), "' + column + '", conversations,\n' +
+    '                redisTemplate.opsForValue().multiGet(keys), minId, messages.get(0).getId(), minDate);\n';
+  const old = block(original,'        List<Object> maxMessageIds = redisTemplate.opsForValue().multiGet(keys);','        if (maxMessageIds.isEmpty())');
+  assert.ok(source.includes(middle), '保留批量读缓存并限制在原主查询的上下界');
+  const filter = '        wrapper.ge('+message+'::getSendTime, minDate);\n';
+  const scoped = '        wrapper.in('+message+'::'+(privateChat?'getConvKey':'getGroupId')+', conversations);\n';
+  let result = source.replace(middle,old)
+    .replace('messages, Long minId, Date minDate) {','messages, Long minId) {')
+    .replace(/(messages = appendLastMessageInConversation\([^\n]+), minDate\);/,'$1);')
+    .replace(filter+scoped,'        Date minDate = DateUtils.addDays(new Date(), Math.toIntExact(-Constant.MAX_OFFLINE_MESSAGE_DAYS));\n'+filter);
+  if (privateChat) {
+    return result.replace('// 与历史查询使用相同的离线时间窗口','// 只能拉取最近1个月的消息')
+      .replace('        List<String> conversations = fIds.stream().map(id -> ConvUtil.buildConvKey(session.getUserId(), id)).toList();\n','');
+  }
+  return result
+    .replace('        List<Long> conversations = new ArrayList<>(groupIds);\n        List<String> keys = conversations.stream()', '        List<String> keys = groupIds.stream()')
+    .replace('            // 时间下界缓存只缩小主键范围，不能替代与历史查询一致的实际时间校验。\n            wrapper.ge(GroupMessage::getSendTime, minDate);\n','')
+    .replace('wrapper.lt(GroupMessage::getSendTime, minDate);','wrapper.le(GroupMessage::getSendTime, minDate);')
+    .replace('        Map<Object, Object> maxIdMap = null;\n        List<GroupMessageVO> vos', '        Map<Object, Object> maxIdMap = redisTemplate.opsForHash().entries(key);\n        List<GroupMessageVO> vos')
+    .replace('                if (Objects.isNull(maxIdMap)) {\n                    maxIdMap = redisTemplate.opsForHash().entries(key);\n                }\n                int count', '                int count');
+}
+// 连同已有事务接缝一起还原并严格比较整个原版服务。
 for (const kind of ['Private', 'Group']) {
   const path = platform + 'service/impl/' + kind + 'MessageServiceImpl.java';
   const service = read(path);
@@ -123,7 +150,7 @@ for (const kind of ['Private', 'Group']) {
   }
   assert.match(service, /@RedisLock\(prefixKey = RedisKey\.IM_LOCK_\w+_MESSAGE_SAVE, key = "#message\.\w+", throughTransaction = true\)/);
   assert.equal(service.match(/outbox\.enqueue\(message, sendMessage\)/g).length,2);
-  const normalized=service
+  const normalized=normalizeLookups(service,kind,path)
     .replace(/^import com\.bx\.implatform\.delivery\.\w+;\n/gm,'')
     .replace('import org.springframework.transaction.annotation.Isolation;\n','')
     .replace('    private final MessageOutbox outbox;\n    private final SendRequests requests;\n','')

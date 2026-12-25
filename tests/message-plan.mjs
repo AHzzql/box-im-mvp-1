@@ -40,7 +40,14 @@ const queries = [
   ['活跃群补拉', 'SELECT * FROM sample_group WHERE id>30000 AND group_id IN (3) ORDER BY id DESC LIMIT 10000'],
   ['私聊补拉', 'SELECT * FROM sample_private WHERE id>19500 AND send_time>=@since AND (send_id=1 OR recv_id=1) ORDER BY id DESC LIMIT 10000'],
   ['低频私聊补拉', 'SELECT * FROM sample_private WHERE id>30050 AND send_time>=@since AND (send_id=4 OR recv_id=4) ORDER BY id DESC LIMIT 10000'],
-  ['群时间窗', 'SELECT id FROM sample_group WHERE send_time<=@cut ORDER BY send_time DESC,id DESC LIMIT 1']
+  ['群时间窗', 'SELECT id FROM sample_group WHERE send_time<=@cut ORDER BY send_time DESC,id DESC LIMIT 1'],
+  ['低频群补拉复核时间', 'SELECT * FROM sample_group WHERE id>30050 AND send_time>=@since AND group_id IN (4) ORDER BY id DESC LIMIT 10000'],
+  ['跨群补拉复核时间', 'SELECT * FROM sample_group WHERE id>19500 AND send_time>=@since AND group_id IN (1,2) ORDER BY id DESC LIMIT 10000'],
+  ['活跃群补拉复核时间', 'SELECT * FROM sample_group WHERE id>30000 AND send_time>=@since AND group_id IN (3) ORDER BY id DESC LIMIT 10000'],
+  ['群时间窗外最后一条', 'SELECT id FROM sample_group WHERE send_time<@cut ORDER BY send_time DESC,id DESC LIMIT 1'],
+  ['群时间边界', 'SELECT * FROM sample_group WHERE id>30050 AND send_time>=@base+INTERVAL 30075 SECOND AND group_id IN (4) ORDER BY id DESC LIMIT 10000'],
+  ['冷缓存私聊', "SELECT MAX(id) FROM sample_private WHERE conv_key IN ('1_3','4_5') AND id>29900 AND id<=30095 AND send_time>=@since GROUP BY conv_key"],
+  ['冷缓存群聊', 'SELECT MAX(id) FROM sample_group WHERE group_id IN (2,4) AND id>29900 AND id<=30095 AND send_time>=@since GROUP BY group_id']
 ];
 // 比较所有返回的主键及其顺序，而不只比较条数。两轮在同一连接使用同一时间边界。
 const plans = queries
@@ -94,6 +101,17 @@ assert.equal(after.length, queries.length);
 for (const [i, [label]] of queries.entries()) {
   const prev = before[i],
     next = after[i];
+  // 批量补偿只取主键集合，原版离线服务在最终合并后排序。
+  if (label.startsWith('冷缓存')) {
+    for (const result of [prev, next]) result.ids = result.ids.split('\n').sort().join('\n');
+    assert.equal(next.ids, '30000\n30095');
+  }
+  if (label.endsWith('复核时间')) {
+    const original = queries.findIndex(([name]) => name === label.slice(0, -4));
+    assert.equal(next.ids, after[original].ids, label);
+  }
+  if (label === '群时间窗外最后一条') assert.equal(next.ids, '999');
+  if (label === '群时间边界') assert.equal(next.ids, Array.from({ length: 26 }, (_, i) => 30100 - i).join('\n'));
   assert.ok(prev.ids.length, label);
   assert.equal(next.ids, prev.ids, label + ' 主键或顺序改变');
   const fmt = (list) => list.map((node) => node.index + ':' + node.rows).join(' + ');
