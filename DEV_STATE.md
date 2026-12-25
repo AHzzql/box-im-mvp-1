@@ -1,6 +1,6 @@
 # feature/mvp-1 开发状态与本机运行
 
-基线：`course-im` 的 `4bb4c0ff5cd2d13077c9178bb1d285ebb2c9c16d`，独立 Git 工作树。没有合并旧 `feature/mvp` 的业务代码。原版 18082、旧开发版 18083 不参与构建、初始化或回归。本分支使用 18084。README.md 是上游说明，不是本分支的服务地址。
+基线：`course-im` 的 `4bb4c0ff5cd2d13077c9178bb1d285ebb2c9c16d`，独立 Git 工作树。没有合并旧 `feature/mvp` 的业务代码。原版 18082、旧开发版 18083 不参与构建、初始化或回归。本分支原运行实例使用 18084，新版在独立检查栈 [18085](http://127.0.0.1:18085/) 运行。README.md 是上游说明，不是本分支的服务地址。
 
 ## 本机启动（仅适用于全新库或已完成 05 升级的库）
 
@@ -81,7 +81,7 @@ docker compose ps
 
 1. 业务端接收原有发送请求。数据库提交后才唤醒发件箱；后台在单实例最多并行处理两个会话。同一会话有更早的待投递、重试、已领取或隔离事件时，后续事件不可越过它。队首规则不要求序号无空洞。
 2. 沿用原 `IMClient → IMSender` 的批量在线路由、按网关聚合、自己其他终端同步和离线回调。原网关的临时编号由 Redis 自增，注册到稳定槽 `gw01`，15 秒续期、2 分钟失效。查不到网关槽视为投递失败，不冒充离线。只验证了单网关；多网关需要各自独立槽及重路由验证。
-3. [通道选择](im-common/src/main/java/com/bx/imcommon/mq/ChatRoutes.java) 使每一类推送和结果成对切换。开启时停用对应 Redis 列表拉取任务，不双发或自动降级。Redis 仍承担在线路由、心跳、原分布式会话锁、序号、增量版本、缓存和已读位置。系统消息、登录事件、强制下线、封禁任务等列表暂未切换。好友、群变化等非持久通知不享有聊天发件箱重试保障。
+3. [通道选择](im-common/src/main/java/com/bx/imcommon/mq/ChatRoutes.java) 使每一类推送和结果成对切换。开启时停用对应 Redis 列表拉取任务，不双发或自动降级。Redis 仍承担在线路由、心跳、原分布式会话锁、序号、增量版本、缓存和已读位置。系统消息可单独切换（见下文）；上下线、强制下线、封禁与解封任务使用原列表。好友、群变化等非持久通知不享有聊天发件箱重试保障。
 4. [发布](im-common/src/main/java/com/bx/imcommon/mq/RabbitTransport.java) 使用持久消息、独立尝试标识和关联发布确认，必须收到肯定确认且没有不可路由退回。推送批关联原事件与逻辑槽。8 秒确认超时视为结果不确定，重试可能重投。成功只代表代理接受，不代表终端已收到。参考 [Spring 发布确认与退回](https://docs.spring.io/spring-amqp/reference/amqp/template.html)。
 5. [拓扑](im-common/src/main/java/com/bx/imcommon/mq/RabbitTopology.java)：`im.push.exchange`、`im.result.exchange`、`im.dead.exchange`。四条主队列 `im.push.private.gw01`、`im.push.group.gw01`、`im.result.private.im-platform`、`im.result.group.im-platform` 各配一条 `.dead` 隔离队列，均为持久仲裁队列。单节点没有机器故障冗余。主队列单活、预取 1、手动确认。消费处理异常有界退避，超过限制转入隔离；隔离转发采用 `at-least-once` 与 `reject-publish`，参考 [RabbitMQ 仲裁队列](https://www.rabbitmq.com/docs/quorum-queues)。
 6. 推送端沿用原 Netty 写入及异步结果汇总。消费者线程等通道完成并在需要时等结果发布确认，不在 Netty 事件线程等待消息代理。结果端复用原批处理任务及监听器。只有真实接收方成功结果才能把待送达推进为已送达；未找到连接、写入失败均不伪造成功，继续依赖原离线恢复。双方都不能把代理确认等同于用户已读。
@@ -91,7 +91,7 @@ docker compose ps
 
 - RabbitMQ 4.4.2 管理版：[叠加配置](deploy/compose.rabbit.yaml)。本机消息端口 15674，管理端口 25674，虚拟主机 `boxim`，本地账号 `admin`，口令取 `BOXIM_MQ_PASSWORD`（本机未设置时为 `123456`）。仅绑定回环地址。检查环境另用 15675、25675。已存在的 15673 属于其他项目，不使用。
 - 全新空卷会运行 01 至 05。旧卷**不会**自动执行 05；先确认项目、备份数据库及记录旧镜像、停写并排空两侧队列、核对 03/04 已生效及 05 尚未执行，再单独导入 [05](db/05-message-delivery.sql)。比较原九表的数量及内容、确认新表初始为空、12 条外键和原媒体都正常。不得删除原卷强制初始化。下面是新环境或已完成迁移的命令，不是自动升级脚本。
-- 正常切换前停止外部发送并等待发件箱无 `pending=1`，检查原两类 Redis 消息及结果列表没有积压、RabbitMQ 无就绪或未确认消息且隔离队列为空。按类别停旧启新，业务端与推送端使用同一组开关。恢复发送前确认两端、网关和各队列消费者都正常。原网关会随业务或推送容器替换而重启，避免沿用旧容器地址。
+- 正常切换前停止外部发送并等待发件箱无 `pending=1`，检查待切换的 Redis 消息及结果列表没有积压、RabbitMQ 无就绪或未确认消息且隔离队列为空。按类别停旧启新，业务端与推送端使用同一组开关。恢复发送前确认两端、网关和各队列消费者都正常。原网关会随业务或推送容器替换而重启，避免沿用旧容器地址。
 
 ```powershell
 function mq { docker compose -p boxim-mvp-1 -f compose.yaml -f compose.override.yaml -f deploy/compose.rabbit.yaml @args }
@@ -101,7 +101,7 @@ mq up -d --no-build --wait --wait-timeout 180
 mq ps
 ```
 
-- 原通道无需启用 RabbitMQ 叠加文件。使用叠加时，`BOXIM_PRIVATE_RABBIT`、`BOXIM_GROUP_RABBIT` 默认均为 `true`。只开私聊：启动前设 `$env:BOXIM_GROUP_RABBIT='false'`；回退到两类 Redis 通道：确认已排空后将两项均置 `false` 再执行同一组启动命令，保留数据库幂等与发件箱。若代理本身不可用且有在途消息，不直接换通道，先核对原事件、未确认投递及接收状态。回退不等于恢复旧版写程序。
+- 原通道无需启用 RabbitMQ 叠加文件。使用叠加时，`BOXIM_PRIVATE_RABBIT`、`BOXIM_GROUP_RABBIT` 默认均为 `true`。只开私聊：启动前设 `$env:BOXIM_GROUP_RABBIT='false'`；回退到全部 Redis 通道：确认已排空后将两项与 `BOXIM_SYSTEM_RABBIT` 均置 `false` 再执行同一组启动命令，保留数据库幂等与发件箱。若代理本身不可用且有在途消息，不直接换通道，先核对原事件、未确认投递及接收状态。回退不等于恢复旧版写程序。
 - 处理 `DEAD` 或 `.dead` 前按事件、目标、序号和已落库结果核对是否部分成功。数据库发件箱与代理隔离是两种不同的失败位置，不能一起批量重发。尚未提供自动清除或自动重放。当前未改变原文件生命周期。
 
 ### 已执行的独立检查
@@ -116,6 +116,39 @@ mq ps
 
 未主动停止消息代理、破坏网络、制造机器故障或模拟客户端宕机。未验证多节点故障切换、大规模积压吞吐、实际死信重放或现场存量库迁移。保留原增量同步和缓存策略不等于已消除所有边界风险。
 
+## 剩余 Redis 列表与系统消息通道
+
+对照 `4bb4c0ff` 和本分支，原作者的[登录与鉴权](https://www.yuque.com/u1475064/mufu2a/uz5z4vguai603gr6)、[在线路由与消息发送](https://www.yuque.com/u1475064/mufu2a/zxxpgk1qr1hauxl8)描述的是按连接所在网关推送、上线下线通知业务层。保留路由、会话锁、发号和客户端同步。此次没有新表、数据迁移、公告入口或新的终端协议。
+
+| Redis 列表（不含已迁移的私聊、群聊） | 调用链和决策 |
+| --- | --- |
+| `im:message:system:<serverId>`、`im:result:system:<serviceName>` | `IMClient.sendSystemMessage → IMSender → SystemMessageProcessor → SystemMessageResultResultTask → SystemMessageListener`。源、目的和回调都在仓库，复用私群通道的持久化、发布确认、不可路由退回、单活、手动确认和隔离。按开关成对切换，不双发。 |
+| `im:user:event` | 登录和断连 → `UserEventTask` → `UserEventListener` → `FriendServiceImpl.sendOnlineStatus`。当前状态以 Redis 在线路由为准；广播给好友的后半段已走私聊通道。保留原批量状态通知。 |
+| `im:user:force_logout:<serverId>` | 跨网关登录或封禁 → `PullForceLogoutTask` → `ForceLogoutProcessor`。命令没有旧连接的唯一标识，迟到重投可能作用到新连接。保留原网关定向列表；同网关互斥登录原本就直接写旧连接。 |
+| `im:queue:user:banned`、`im:queue:group:banned`、`im:queue:group:unban` | 三个管理消费者没有仓库内配套生产端，参数只有目标和可选原因，不能把目标编号当操作编号去重。重投可能延长拒绝访问标记或重复写群提示。保留入口；已有群提示仍在原事务中保存消息与发件箱。 |
+
+### 业务边界和确认顺序
+
+- 开源版提供系统消息发送方法，但没有调用它的公告业务。两端 `handleSystemMessage` 是占位处理，不能把连接收到 `cmd=5` 当成展示了公告。上游模型注释写空列表广播，实际按显式收件人查路由，不枚举所有在线用户。本次只校正注释。群内系统提示仍是群消息。
+- [叠加配置](deploy/compose.rabbit.yaml) 中 `BOXIM_SYSTEM_RABBIT` 默认 `false`，只在所有系统发送端、网关和回调端一致时启用。启用后用 `im.push.system.gw01` 和 `im.result.system.im-platform` 以及各自的 `.dead` 队列。生产者等待代理确认；网关先等实际通道写入完成，要求回调时还须等结果发布确认；结果端在原监听器处理后才确认。重投已写入的终端只补回传，不能把代理确认理解成已读。
+- [临时去重记录](im-common/src/main/java/com/bx/imcommon/mq/SystemReceipts.java)：调用方跨请求重试须复用 `IMSystemMessage.eventId`，省略则每次调用为新事件。在线批次按来源与标识绑定正文和是否回调；异内容拒绝，允许接收集合有交集。按用户、终端分别记通道成功与结果回调，回调另分结果码。批量读、流水写，24 小时后过期，不向终端透传投递标识。
+- 这些标记不替代聊天表的唯一约束。开源系统通知没有持久消息或事务发件箱，发送者需处理发布失败或确认超时；离线走原回调，不补发公告。缓存失效、跨网关同时处理、写入成功到记标记之间的崩溃仍可能重复。原 Redis 通道不新增代理或跨调用去重保证。
+- [Redis 轮询](im-common/src/main/java/com/bx/imcommon/mq/RedisMQPullTask.java) 收到应用关闭事件后不再领取新批次，也不重排轮询；已领取批次按原代码执行，不中断共享线程池。没有将 Redis 的弹出消费改成确认队列，切换前仍须停止发送、排空并核对在途工作。检查栈单独启用控制台日志，避免上游 `local` 配置缺少输出而看不到回调或关闭异常。
+
+### 检查结果（仅 18085）
+
+- [系统通道联调](tests/system.mjs) 用 [测试发送端](im-platform/src/test/java/com/bx/implatform/delivery/SystemPushProbe.java) 调用原发送入口，不增加线上测试接口。检验系统推送的两种模式：关闭时系统两条代理队列没有消费者、发布和确认计数不增加；开启时每条代理队列单活，单轮各发布、确认 6 次，无隔离。覆盖仅系统启用、仅私群启用及三类同时启用。仅系统启用时，私群四条代理队列消费者均为 0，双端仍能经原通道收发、恢复。
+- 两名在线用户的三条真实连接合计 6 帧，原业务监听器记录 4 条成功结果；另 2 帧明确无需回调。验证一个用户多终端、重叠接收集合、重复发送、同标识异正文被拒、未传标识的兼容发送、离线回调和去重记录到期时间。验证好友上线、下线、重连和同网关同终端互斥登录；未对外部管理命令或跨网关强制下线做实测。
+- 事务检查曾在断言完成后观察到已排期轮询访问关闭的 Redisson 连接。修复后加入有效租约保护检查，23 项断言全部通过，程序正常退出，未再出现关闭异常。继续保留原有弹出消费的限制，未验证进程在批次中途被强制结束时的恢复。
+- [电脑登录页](im-web/src/views/LoginView.vue) 仅移除备案占位组件。实际浏览器检查登录页没有备案文字、图标和外链，注册入口和注册页未变。18084 的既有容器、数据库和媒体卷未升级。
+
+### 私群投递：修正已确认的消息被再次发送
+
+- 联调时，群聊中同一序号出现两帧。检查库仅有一条消息、一个发件箱事件（编号 450，尝试 2 次），代理重投为 0。InnoDB 死锁记录显示：到期回收先锁住 `idx_outbox_due` 再等主键；已发布回写先锁主键再等该索引。回写被回滚后，旧逻辑把数据库异常误判成发送异常，安排了第二次发送。保留这条旧测试记录供核对。
+- [到期回收](im-platform/src/main/java/com/bx/implatform/delivery/OutboxStore.java) 先普通读最多 100 个到期候选，不再执行范围写入。按主键更新时同时校验原尝试标识、状态及到期时间。检查库 `EXPLAIN`：候选查询走 `idx_outbox_lease`，更新走 `PRIMARY`。不新增索引。
+- [投递任务](im-platform/src/main/java/com/bx/implatform/delivery/OutboxRelay.java) 将网络发送与状态写回分开。仅发送失败才安排消息重投；数据库临时异常只重试原尝试的条件更新，含首次共最多 3 次，间隔 40 毫秒。若仍无法确认写回，不主动改成重发，保留原租约回收机制。租约到期后仍可能重投，继续保留接收方去重。
+- 修复后 [私群联调](tests/rabbit.mjs) 连续 3 轮共 72 次请求，落库私聊与群聊各 30 条，两个接收端严格比对原始消息顺序和数量通过。此后本轮新增 138 条发件箱记录（编号大于 452），全部只领取 1 次，无待处理或隔离。双端私群各 10,012 条离线样本、权限、头像、图片、文件和刷新恢复再次通过。未人为制造死锁、断网或停止代理。
+
 ## 复查方式
 
 使用 Node.js 24、完整 Git 历史和 Chrome，Node 可解析 Playwright。检查栈所有写样本脚本都限定 `boxim-mvp-1-check` 和其独立卷。下述命令仅适用于本机检查栈；运行队列统计及事务检查时不要同时发其他消息。
@@ -125,6 +158,7 @@ node tests/core-baseline.mjs
 node tests/mobile-sqlite.mjs
 $env:BOXIM_AMQP_PORT='15675'
 $env:BOXIM_MANAGEMENT_PORT='25675'
+$env:BOXIM_SYSTEM_RABBIT='true'
 function mqck { docker compose -f compose.yaml -f deploy/compose.check.yaml -f deploy/compose.rabbit.yaml -p boxim-mvp-1-check @args }
 mqck config --quiet
 mqck build web im-platform transaction-check
@@ -135,12 +169,13 @@ node tests/message-plan.mjs --fixtures
 mqck run --rm --no-deps -T transaction-check
 node tests/send.mjs --fixtures --isolated
 node tests/rabbit.mjs --fixtures --isolated
+node tests/system.mjs --fixtures --isolated
 node tests/dual.mjs --fixtures --isolated --large
 mqck down
-Remove-Item Env:BOXIM_AMQP_PORT, Env:BOXIM_MANAGEMENT_PORT
+Remove-Item Env:BOXIM_AMQP_PORT, Env:BOXIM_MANAGEMENT_PORT, Env:BOXIM_SYSTEM_RABBIT
 ```
 
-首次切换或连续运行时，先确认四个消费者已就绪、管理统计刷新且没有其他写入再运行 `tests/rabbit.mjs`。`--reference` 用于对照未修正群主版本的原版，不是现版通过条件。大样本由测试会话批量入库，低频会话通过真实发送链路写入；不可把测试卷作为演示数据卷。原生资源也可用 `docker build -f deploy/Web.Dockerfile --target native-output --output type=local,dest=.local/native .` 单独导出，使用 18084 而非检查端口。
+首次切换或连续运行时，先确认每条启用的主队列恰好有一个消费者、管理统计已刷新，且没有其他写入再逐项运行。切回原系统通道时须先排空，再设置 `$env:BOXIM_SYSTEM_RABBIT='false'`，重新运行 `mqck up` 和 `tests/system.mjs`。`--reference` 用于对照未修正群主版本的原版，不是现版通过条件。大样本由测试会话批量入库，低频会话通过真实发送链路写入；不可把测试卷作为演示数据卷。原生资源也可用 `docker build -f deploy/Web.Dockerfile --target native-output --output type=local,dest=.local/native .` 单独导出，使用 18084 而非检查端口。
 
 ## 尚未调整或验证
 
