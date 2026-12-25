@@ -7,6 +7,7 @@ assert.equal(metadata('tables', "table_type='BASE TABLE'"), '11');
 assert.equal(metadata('table_constraints', "constraint_type='FOREIGN KEY'"), '12');
 assert.equal(metadata('columns', "table_name='im_group_member' AND column_name='created_time' AND datetime_precision=3"), '1');
 for (const [table, index, columns] of [
+  ['im_message_deletion', 'idx_deletion_chat', 'user_id,chat_type,chat_id,message_id'],
   ['im_group_member', 'idx_group_version', 'group_id,version'],
   ['im_group_member', 'idx_user_version', 'user_id,version'],
   ['im_friend', 'idx_friend_version', 'user_id,version']
