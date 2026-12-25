@@ -2,9 +2,9 @@
 
 基线：`course-im` 的 `4bb4c0ff5cd2d13077c9178bb1d285ebb2c9c16d`，独立 Git 工作树。没有合并旧 `feature/mvp` 的业务代码。原版 18082、旧开发版 18083 不参与构建、初始化或回归。本分支原运行实例使用 18084，新版在独立检查栈 [18085](http://127.0.0.1:18085/) 运行。README.md 是上游说明，不是本分支的服务地址。
 
-## 本机启动（仅适用于全新库或已完成 05、06 升级的库）
+## 本机启动（仅适用于全新库或已完成 05 至 08 升级的库）
 
-**现场 18084 尚未执行 05、06，不要直接重建后端。** 原六服务默认走 Redis。新增 RabbitMQ 使用独立叠加配置，切换条件和独立检查命令见下文。
+**现场 18084 尚未执行 05 至 08，不要直接重建后端。** 原六服务默认走 Redis。新增 RabbitMQ 使用独立叠加配置，切换条件和独立检查命令见下文。
 
 在本工作树根目录运行。已部署的环境保留 `.env` 和三个数据卷。不要在原版或 18083 目录运行这些命令。
 
@@ -91,6 +91,17 @@ docker compose ps
 - 提交后唤醒独立投递任务，定时扫描补漏，`SKIP LOCKED` 短事务只领取会话队首。60 秒租约，尝试编号防止陈旧回写；失败后 1/5/15/30/60 秒退避；仍失败或多次租约过期则 `DEAD` 阻塞本会话，需核查原因、下游是否接收后再有条件重投。其他会话可继续。在 `8e83ab8d` 后，`PUBLISHED` 表示至少有在线批次且已成功交给相应通道（包括本人其他终端），`OFFLINE` 表示没有可发批次，两者均不等于对方送达。禁止删除未完成事件或在新旧版本同时写入。
 - 只在 `boxim-mvp-1-check` 独立卷和 18085 检查。原 Redis 通道实测：私群各 12 次相同请求并发各 1 条消息、1 个事件；跨入口同键一胜一拒，双方各会话 16 条并发按主键与序号同序。三表显式回滚、撤回不回退、两个真实浏览器页面、图片文件、私群各 10,012 条离线样本通过。68 条发件箱样本的领取查询执行计划使用 idx_outbox_due、idx_outbox_head，仍有排序，不代表大队列性能。未做服务故障注入。
 
+## 发件箱领取与幂等记录生命周期（07、08，仅检查栈已升级）
+
+对照原作者的 [消息可靠性、顺序性和唯一性](https://www.yuque.com/u1475064/mufu2a/gwyuh6g99olp1e4r)、[离线消息](https://www.yuque.com/u1475064/mufu2a/rkwzwtvk90m0df7e) 和 `4bb4c0ff`：原版在业务服务保存消息后调用推送，双端缓冲、补拉和本地去重，原九表没有发件箱和请求表。本轮用 `1f97f6f5` 对照本分支新增的两张技术表，不把它们归为上游设计。服务运行代码只改了 [OutboxStore.claim](im-platform/src/main/java/com/bx/implatform/delivery/OutboxStore.java) 的候选筛选，不改消息写入、同会话前序判断、租约、推送和回执协议。
+
+- [07](db/07-outbox-due.sql)：`pending` 用于判断前序是否完成，包含在途和隔离事件；新虚拟列 `claimable` 只将 `READY`、`RETRY` 映射到 1，仍要检查到期时间。用 `(claimable,next_retry_time,id)` 替换原状态在前的投递索引，不增加索引数量。一次有序范围读取可跨两个状态取队首，保持 `NOT EXISTS` 和 `FOR UPDATE SKIP LOCKED`。不以 `pending=1` 直接替代领取条件。
+- [执行计划与双连接](tests/outbox-plan.mjs)：在独立检查库的 40,000 行副本中，38,000 行完成、2,000 行为不同会话的到期队首。首个候选可领取时，外层候选索引实际访问 2,000 → 1 行，消除额外排序。2,000 个主键返回顺序一致。前序隔离、在途、退避时后继仍等待，两连接跳过被锁定队首并在回滚后重新领取。该结果不表示任意积压分布只读一行，前面有阻塞会话时还要继续扫描。
+- [08](db/08-outbox-payload.sql)：原位增加可选的压缩快照和数据完整性约束。只有 `PUBLISHED`、`OFFLINE` 可以在压缩后把原始快照置空；两者都不代表接收者已读。未调整文件和聊天记录。**压缩不是定时任务，也不删除事件**。维护时须指定主键范围和终态时间界限，已压缩行直接查询 `payload` 为空；查阅与还原见 [维护手册](db/maintenance/README.md)。
+- 幂等表按发送者和本地标识的联合主键已单行定位（40,000 条样本）。不增加索引、不设过期时间。绑定随消息保留；删除幂等键会让旧重试重新产生消息。新增 [分页核对](db/maintenance/audit-requests.sql)，只读识别未绑定、消息不符、缺事件和事件不符，不重新计算过滤前摘要。
+- [生命周期回归](tests/outbox-lifecycle.mjs)：200 条现有检查快照的临时副本从 83,905 字节降至 54,456 字节，还原后逐条核对内容、时间。仅计快照数据，不是表空间或整库体积。真实私聊和群聊各一条新样本在压缩后重试均返回原消息，异内容被拒绝，未新投递；测试结束还原。检查库分批核对了 660 条请求，无遗漏或异常关联。真实事务 24 项、约束、原版对照、双端持久化与大批离线、私群和系统消息投递回归通过。
+- **升级与回退**：18085 停写排空并备份后执行 07、08，两步分别核对 571 条请求和 677 条事件的全部原字段未变。隔离空库按 Compose 挂载的 01–08 初始化为 11 表、12 个外键；带样本验证压缩、还原、退 08、退 07、重升 07 和 08。回退前须停写、逐批还原并核对压缩列为空，移除 07 时切回旧领取代码，见 [步骤](db/maintenance/README.md)。18084 未升级。
+
 ## RabbitMQ 私群推送与结果回传
 
 **部署边界**：`ae001e75` 引入发送事务，`96cdcde5` 增加真实事务检查，`8e83ab8d` 接通私群推送与回传。18084 实例仍运行改动前的程序和原数据库。下方检查使用独立项目、镜像、网络及四个数据卷，不导入任何存量账号、文件或消息。
@@ -108,7 +119,7 @@ docker compose ps
 ### 本机启动与切换条件
 
 - RabbitMQ 4.4.2 管理版：[叠加配置](deploy/compose.rabbit.yaml)。本机消息端口 15674，管理端口 25674，虚拟主机 `boxim`，本地账号 `admin`，口令取 `BOXIM_MQ_PASSWORD`（本机未设置时为 `123456`）。仅绑定回环地址。检查环境另用 15675、25675。已存在的 15673 属于其他项目，不使用。
-- 全新空卷会运行 01 至 06。旧卷**不会**自动执行 05、06；先确认项目、备份数据库及记录旧镜像、停写并排空两侧队列、核对 03/04 已生效及 05 尚未执行，再单独导入 [05](db/05-message-delivery.sql)。比较原九表的数量及内容、确认新表初始为空、12 条外键和原媒体都正常。确认 05 完成后，按上文的索引迁移步骤执行尚未应用的 [06](db/06-deletion-lookup.sql)。不得删除原卷强制初始化。下面是新环境或已完成迁移的命令，不是自动升级脚本。
+- 全新空卷会运行 01 至 08。旧卷**不会**自动执行 05 至 08；先确认项目、备份数据库及记录旧镜像、停写并排空两侧队列、核对 03/04 已生效及 05 尚未执行，再单独导入 [05](db/05-message-delivery.sql)。比较原九表的数量及内容、确认新表初始为空、12 条外键和原媒体都正常。确认 05 完成后，按上文的索引迁移步骤执行尚未应用的 [06](db/06-deletion-lookup.sql)。继续核对并顺序执行未应用的 [07](db/07-outbox-due.sql)、[08](db/08-outbox-payload.sql)，核对原记录、索引与约束后再启动新后端。维护脚本不在初始化目录中。不得删除原卷强制初始化。下面是新环境或已完成迁移的命令，不是自动升级脚本。
 - 正常切换前停止外部发送并等待发件箱无 `pending=1`，检查待切换的 Redis 消息及结果列表没有积压、RabbitMQ 无就绪或未确认消息且隔离队列为空。按类别停旧启新，业务端与推送端使用同一组开关。恢复发送前确认两端、网关和各队列消费者都正常。原网关会随业务或推送容器替换而重启，避免沿用旧容器地址。
 
 ```powershell
@@ -185,10 +196,14 @@ node tests/integrity.mjs --fixtures
 node tests/directory-plan.mjs --fixtures
 node tests/message-plan.mjs --fixtures
 node tests/deletion-plan.mjs --fixtures
+node tests/outbox-plan.mjs --fixtures
 mqck run --rm --no-deps -T transaction-check
-node tests/send.mjs --fixtures --isolated
-node tests/rabbit.mjs --fixtures --isolated
 node tests/system.mjs --fixtures --isolated
+Start-Sleep 6
+node tests/rabbit.mjs --fixtures --isolated
+Start-Sleep 6
+node tests/send.mjs --fixtures --isolated
+node tests/outbox-lifecycle.mjs --fixtures --isolated
 node tests/history.mjs --fixtures --isolated
 node tests/dual.mjs --fixtures --isolated --large
 mqck down

@@ -1,6 +1,6 @@
 // 数据库检查只认独立检查项目的容器及其专用卷，不需要启动两端及对外端口。
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 const project = 'boxim-mvp-1-check';
@@ -16,19 +16,15 @@ export function checkService(service) {
 }
 checkService('mysql');
 
-export const sql = (input) =>
-  execFileSync(
-    'docker',
-    [
-      'exec',
-      '-i',
-      project + '-mysql-1',
-      'sh',
-      '-c',
-      'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --default-character-set=utf8mb4 -u "$MYSQL_USER" -N -B --raw im_platform'
-    ],
-    { input, stdio: 'pipe', encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024 }
-  ).trim();
+const mysql = [
+  'exec', '-i', project + '-mysql-1', 'sh', '-c',
+  'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --default-character-set=utf8mb4 -u "$MYSQL_USER" -N -B --raw --unbuffered im_platform'
+];
+export const sql = (input) => execFileSync('docker', mysql, {
+  input, stdio: 'pipe', encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024
+}).trim();
+// 仅供双连接锁检查，连接相同的已核对容器和卷。
+export const openSql = () => spawn('docker', mysql, { windowsHide: true, timeout: 30000 });
 
 export const suffix = randomUUID().replaceAll('-', '').slice(0, 9);
 export const checkHost = process.argv.includes('--isolated') ? '127.0.0.1:18085' : '127.0.0.1:18084';

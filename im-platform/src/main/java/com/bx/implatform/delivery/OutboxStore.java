@@ -18,12 +18,13 @@ public class OutboxStore {
     public record Attempt(long id, String eventId, String token, boolean group, String payload, int number) {}
 
     // 只认同会话最早的未完成事件，不依赖序号连续。前序重试或隔离时其他会话仍可投递。
+    // claimable 仅标记 READY / RETRY，使两个状态可以沿同一条时间索引取队首。
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Attempt claim() {
         List<Attempt> rows = jdbc.query("""
                 SELECT o.id,o.event_id,o.group_message_id,o.payload,o.attempts
                   FROM im_message_outbox o
-                 WHERE o.status IN ('READY','RETRY') AND o.next_retry_time <= CURRENT_TIMESTAMP(3)
+                 WHERE o.claimable=1 AND o.next_retry_time <= CURRENT_TIMESTAMP(3)
                    AND NOT EXISTS (
                        SELECT 1 FROM im_message_outbox earlier
                         WHERE earlier.conversation_key=o.conversation_key

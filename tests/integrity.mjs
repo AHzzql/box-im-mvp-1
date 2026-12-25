@@ -7,6 +7,10 @@ assert.equal(metadata('tables', "table_type='BASE TABLE'"), '11');
 assert.equal(metadata('table_constraints', "constraint_type='FOREIGN KEY'"), '12');
 assert.equal(metadata('columns', "table_name='im_group_member' AND column_name='created_time' AND datetime_precision=3"), '1');
 for (const [table, index, columns] of [
+  ['im_message_outbox', 'idx_outbox_due', 'claimable,next_retry_time,id'],
+  ['im_message_outbox', 'idx_outbox_lease', 'status,lease_until,id'],
+  ['im_message_outbox', 'idx_outbox_head', 'conversation_key,pending,seq_no'],
+  ['im_send_request', 'PRIMARY', 'sender_id,local_id'],
   ['im_message_deletion', 'idx_deletion_chat', 'user_id,chat_type,chat_id,message_id'],
   ['im_group_member', 'idx_group_version', 'group_id,version'],
   ['im_group_member', 'idx_user_version', 'user_id,version'],
@@ -41,6 +45,8 @@ const checks = [
   ['投递事件必须有消息', 3819, "INSERT INTO im_message_outbox(event_id,conversation_key,seq_no,payload) VALUES(UUID(),CONCAT('G:',@g),1,JSON_OBJECT())"],
   ['投递引用不存在', 1452, "INSERT INTO im_message_outbox(event_id,conversation_key,seq_no,payload,group_message_id) VALUES(UUID(),CONCAT('G:',@g),1,JSON_OBJECT(),-1)"],
   ['领取必须有租约', 3819, "INSERT INTO im_message_outbox(event_id,conversation_key,seq_no,payload,group_message_id,status) VALUES(UUID(),CONCAT('G:',@g),1,JSON_OBJECT(),@gm,'CLAIMED')"],
+  ['非终态必须保留原始快照', 3819, "INSERT INTO im_message_outbox(event_id,conversation_key,seq_no,group_message_id,packed_payload,status) VALUES(UUID(),CONCAT('G:',@g),1,@gm,COMPRESS('{}'),'DEAD')"],
+  ['已完成也不能丢失快照', 3819, "INSERT INTO im_message_outbox(event_id,conversation_key,seq_no,group_message_id,status) VALUES(UUID(),CONCAT('G:',@g),1,@gm,'PUBLISHED')"],
   ['重复成员', 1062, 'INSERT INTO im_group_member(group_id,user_id) VALUES(@g,@b)'],
   ['反向私聊重复序号', 1062, 'INSERT INTO im_private_message(conv_key,seq_no,send_id,recv_id,type,status) VALUES(@conversation,1,@b,@a,0,0)'],
   ['群内重复序号', 1062, 'INSERT INTO im_group_message(group_id,seq_no,send_id,type) VALUES(@g,2,@b,0)'],
