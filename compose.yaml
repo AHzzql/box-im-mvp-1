@@ -26,6 +26,7 @@ services:
       - ./db/07-outbox-due.sql:/docker-entrypoint-initdb.d/07-outbox-due.sql:ro
       - ./db/08-outbox-payload.sql:/docker-entrypoint-initdb.d/08-outbox-payload.sql:ro
       - ./db/09-media.sql:/docker-entrypoint-initdb.d/09-media.sql:ro
+      - ./db/10-read-progress.sql:/docker-entrypoint-initdb.d/10-read-progress.sql:ro
     networks: [services]
     healthcheck:
       test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u boxim -D im_platform -Nse 'SELECT 1 FROM im_group_message LIMIT 0'"]

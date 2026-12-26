@@ -18,7 +18,8 @@ export interface Conversation {
   maxMessageId: number;
   minSeqNo: number;
   maxSeqNo: number;
-  maxReadedId: number;
+  maxReadedId: number; // 对方已读到的位置
+  ownReadId?: number; // 本人已确认的读取位置
   sendNickName?: string;
 }
 

@@ -117,6 +117,7 @@ export default {
 		return {
 			chatStore,
 			conversation: {},
+			pendingReads: new Set(),
 			userInfo: {},
 			groupId: null,
 			isReceipt: false, // 是否回执消息
@@ -615,29 +616,35 @@ export default {
 			await chatStore.resetAtMessage(this.conversation.key);
 		},
 		async readedMessage() {
-			if (this.conversation.unreadCount > 0) {
-				const convKey = this.conversation.key;
-				chatStore.resetUnreadCount(convKey);
-				const tid = this.conversation.targetId;
+			const { key: convKey, targetId: tid, maxMessageId: messageId, unreadCount } = this.conversation;
+			if (!unreadCount || !messageId) return;
+			const key = convKey + ':' + messageId;
+			if (this.pendingReads.has(key)) return;
+			this.pendingReads.add(key);
+			const userId = this.$db.userId;
+			try {
 				let url = "";
 				if (this.isGroup) {
-					url = `/message/group/readed?groupId=${tid}&messageId=${this.maxMessageId}`;
+					url = `/message/group/readed?groupId=${tid}&messageId=${messageId}`;
 				} else {
-					url = `/message/private/readed?friendId=${tid}&messageId=${this.maxMessageId}`;
+					url = `/message/private/readed?friendId=${tid}&messageId=${messageId}`;
 				}
-				await this.$http({
-					url: url,
-					method: 'put'
-				})
+				await this.$http({ url, method: 'put' });
+				if (this.$db.userId === userId) await chatStore.resetUnreadCount(convKey, messageId);
+			} catch (e) {
+				console.warn('已读位置未确认，保留未读提示', e);
+			} finally {
+				this.pendingReads.delete(key);
 			}
 		},
 		async loadReaded(fId) {
+			const userId = this.$db.userId;
 			const convKey = this.conversation.key;
 			const messageId = await this.$http({
 				url: `/message/private/maxReadedId?friendId=${fId}`,
 				method: 'get'
 			})
-			chatStore.readedMessage(convKey, messageId);
+			if (this.$db.userId === userId) await chatStore.readedMessage(convKey, messageId);
 		},
 		async loadGroup(groupId) {
 			this.groupId = groupId;
@@ -983,8 +990,6 @@ export default {
 		}
 		// 消息已读
 		this.readedMessage()
-		// 清空未读
-		chatStore.resetUnreadCount(this.conversation.key);
 		// 复位回执消息
 		this.isReceipt = false;
 		// 监听键盘高度

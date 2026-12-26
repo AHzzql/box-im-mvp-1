@@ -9,6 +9,8 @@ assert.equal(metadata('columns', "table_name='im_group_member' AND column_name='
 for (const [table, index, columns] of [
   ['im_file_info', 'idx_file_expiry', 'is_permanent,lifecycle,upload_time,id'],
   ['im_file_upload', 'PRIMARY', 'file_id,user_id'],
+  ['im_private_message', 'idx_private_read', 'send_id,recv_id,status,id'],
+  ['im_group_message', 'idx_group_receipt', 'group_id,receipt,id'],
   ['im_private_message', 'idx_private_file', 'file_id,send_time'],
   ['im_group_message', 'idx_group_file', 'file_id,send_time'],
   ['im_message_outbox', 'idx_outbox_due', 'claimable,next_retry_time,id'],

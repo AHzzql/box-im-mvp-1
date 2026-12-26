@@ -199,7 +199,7 @@ async function records({ page, user, phone }) {
       });
       try {
         return await Promise.all(
-          ['friends', 'groups', 'messages'].map(
+          ['friends', 'groups', 'messages', 'conversations'].map(
             (store) =>
               new Promise((resolve, reject) => {
                 const request = db.transaction(store).objectStore(store).getAll();
@@ -215,6 +215,18 @@ async function records({ page, user, phone }) {
     (phone ? 'im-app-' : 'im-web-') + user.id
   );
 }
+async function persisted(client, check, label) {
+  for (let i=0; i<60; i++) {
+    const [, , messages, convs] = await records(client);
+    const match = check(convs, messages);
+    if (match) return match;
+    await wait(100);
+  }
+  assert.fail((client.phone ? '手机：' : '网页：') + label);
+}
+const position = (client, message, unread) => persisted(client, convs =>
+  convs.some(conv => conv.key === '1-'+c.id && conv.ownReadId === message.id && conv.unreadCount === unread),
+  '本人读取位置、未读条数未同步 ' + message.id + '/' + unread);
 try {
   const web = await login(a);
   const mobile = await login(a, true);
@@ -223,6 +235,12 @@ try {
   for (let n = 0; n < 18 && status(live.id) === '0'; n++) await wait(300);
   assert.equal(status(live.id), '1');
   console.log('PASS 接收方在线、未打开会话，原版监听器回写送达');
+  if (!reference) {
+    await openChat(web, c.nickName);
+    await Promise.all([position(web,live,0),position(mobile,live,0)]);
+    assert.equal(status(live.id),'3');
+    console.log('PASS 网页打开会话后服务端标记已读，手机同步本人边界，两端都写回本地会话');
+  }
   await Promise.all([openChat(web, b.nickName), openChat(mobile, b.nickName), openChat(peer, a.nickName)]);
   if (!reference) {
     for (const {page,phone,paths} of [web,mobile]) {
@@ -285,13 +303,32 @@ try {
   await post(web, '电脑群聊');
   await Promise.all([seen(mobile, '电脑群聊'), seen(peer, '电脑群聊')]);
   console.log('PASS 双端群聊');
+  if (!reference) {
+    await web.page.locator('.icon-receipt').first().click();
+    await post(web,'群回执联调');
+    const m = await persisted(mobile,(_,messages)=>messages.find(v=>v.receipt && v.id && v.content.includes('群回执联调')), '手动回执消息');
+    for (const user of [b,c]) {
+      await user.request('/message/group/readed?groupId='+groupId+'&messageId='+m.id,null,'PUT');
+    }
+    for (const client of [web,mobile]) {
+      await persisted(client,(_,messages)=>messages.some(v=>v.groupId===groupId && v.id===m.id &&
+        v.receiptOk && v.readedCount===2), '群回执人数');
+    }
+    console.log('PASS 手动群回执同步至网页、手机原消息，已读人数与全体已读标记一致');
+  }
   for (const client of [web, mobile]) {
     const context = client.page.context();
+    const stale = !reference && await send(c,{recvId:a.id},'离线前未读'+Number(client.phone));
+    if (stale) await persisted(client,convs=>convs.some(v=>v.key==='1-'+c.id && v.maxMessageId===stale.id && v.unreadCount>0),'离线前未读');
     const online = async () => (await b.request('/user/terminal/online?userIds=' + a.id)).some((row) => row.terminals.includes(Number(client.phone)));
     assert.ok(await online());
     await client.page.close();
     for (let n = 0; n < 50 && (await online()); n++) await wait(100);
     assert.ok(!(await online()), '测试终端已断开');
+    if (stale) {
+      await a.request('/message/private/readed?friendId='+c.id+'&messageId='+stale.id,null,'PUT');
+      if (client.phone) await send(c,{recvId:a.id},'确认范围外的未读');
+    }
     const message = await send(b, { recvId: a.id }, '离线恢复' + Number(client.phone));
     const page = await context.newPage();
     const requests = [];
@@ -299,6 +336,11 @@ try {
     page.on('request', (r) => requests.push(r.url()));
     await page.goto(root + (client.phone ? '/h5/' : '/'));
     await page.locator('.chat-item').filter({ hasText: message.content }).first().waitFor({ timeout: 14000 });
+    if (stale) {
+      await position({...client,page},stale,Number(client.phone));
+      assert.ok(requests.includes(root+'/api/message/read/positions'));
+      console.log('PASS',client.phone?'手机恢复，保留边界之后的未读':'网页恢复，无新消息也能消除过时角标');
+    }
     for (const part of ['friend/list', 'group/list', 'message/private/loadOfflineMessage']) {
       const url = requests.find((url) => url.startsWith(root + '/api/' + part + '?'));
       assert.ok(url && Number(new URL(url).searchParams.get(part.includes('message') ? 'minId' : 'version')) > 0, part);

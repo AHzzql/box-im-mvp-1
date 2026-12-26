@@ -206,6 +206,9 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
     }
 
     @Override
+    @RedisLock(prefixKey = RedisKey.IM_LOCK_PRIVATE_READ,
+            key = "#friendId + ':' + T(com.bx.implatform.session.SessionContext).getSession().getUserId()", throughTransaction = true)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public void readedMessage(Long friendId, Long messageId) {
         UserSession session = SessionContext.getSession();
         // 如果前端没有传消息id,取出最后一条消息id
@@ -216,9 +219,38 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
                 return;
             }
         }
+        PrivateMessage boundary = lambdaQuery().select(PrivateMessage::getConvKey, PrivateMessage::getSeqNo)
+                .eq(PrivateMessage::getId, messageId).one();
+        if (boundary == null || !convKey.equals(boundary.getConvKey())) {
+            throw new GlobalException("已读位置不属于当前私聊");
+        }
+        // 位置只覆盖当前会话已确认的区间；消息可能来自本人另一终端。
+        Long lastMaxReadedId = getMaxReadedId(friendId, session.getUserId());
+        if (messageId <= lastMaxReadedId) return;
+        // 修改消息状态为已读
+        LambdaUpdateWrapper<PrivateMessage> updateWrapper = Wrappers.lambdaUpdate();
+        updateWrapper.eq(PrivateMessage::getSendId, friendId);
+        updateWrapper.eq(PrivateMessage::getRecvId, session.getUserId());
+        updateWrapper.gt(PrivateMessage::getId, lastMaxReadedId);
+        updateWrapper.le(PrivateMessage::getId, messageId);
+        updateWrapper.in(PrivateMessage::getStatus, MessageStatus.PENDING.code(), MessageStatus.DELIVERED.code());
+        updateWrapper.set(PrivateMessage::getStatus, MessageStatus.READED.code());
+        this.update(updateWrapper);
+        // 记录新的最大已读消息id
+        String key = StrUtil.join(":", RedisKey.IM_PRIVATE_READED_POSITION, friendId, session.getUserId());
+        Long confirmed = messageId;
+        CommitActions.afterCommit(() -> redisTemplate.opsForValue().set(
+                key, confirmed, Constant.MAX_OFFLINE_MESSAGE_DAYS, TimeUnit.DAYS));
+        CommitActions.afterCommit(() -> notifyRead(session, friendId, confirmed, boundary.getSeqNo()));
+        CommitActions.afterCommit(() -> notifyReceipt(session, friendId, confirmed));
+    }
+
+    private void notifyRead(UserSession session, Long friendId, Long messageId, Long seqNo) {
         // 推送消息给自己，清空会话列表上的已读数量
         PrivateMessageVO msgInfo = new PrivateMessageVO();
         msgInfo.setType(MessageType.READED.code());
+        msgInfo.setId(messageId);
+        msgInfo.setSeqNo(seqNo);
         msgInfo.setSendId(session.getUserId());
         msgInfo.setRecvId(friendId);
         IMPrivateMessage<PrivateMessageVO> sendMessage = new IMPrivateMessage<>();
@@ -227,36 +259,24 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         sendMessage.setSendToSelf(true);
         sendMessage.setSendResult(false);
         imClient.sendPrivateMessage(sendMessage);
+    }
+
+    private void notifyReceipt(UserSession session, Long friendId, Long messageId) {
         // 推送回执消息给对方，更新已读状态
-        msgInfo = new PrivateMessageVO();
+        PrivateMessageVO msgInfo = new PrivateMessageVO();
         msgInfo.setType(MessageType.RECEIPT.code());
         msgInfo.setSendId(session.getUserId());
         msgInfo.setRecvId(friendId);
         HashMap contentMap = new HashMap();
         contentMap.put("id", messageId);
         msgInfo.setContent(JSON.toJSONString(contentMap));
-        sendMessage = new IMPrivateMessage<>();
+        IMPrivateMessage<PrivateMessageVO> sendMessage = new IMPrivateMessage<>();
         sendMessage.setSender(new IMUserInfo(session.getUserId(), session.getTerminal()));
         sendMessage.setRecvId(friendId);
         sendMessage.setSendToSelf(false);
         sendMessage.setSendResult(false);
         sendMessage.setData(msgInfo);
         imClient.sendPrivateMessage(sendMessage);
-        // 会话最大的消息id
-        Long lastMaxReadedId = getMaxReadedId(friendId, session.getUserId());
-        if (lastMaxReadedId < messageId) {
-            // 修改消息状态为已读
-            LambdaUpdateWrapper<PrivateMessage> updateWrapper = Wrappers.lambdaUpdate();
-            updateWrapper.eq(PrivateMessage::getSendId, friendId);
-            updateWrapper.eq(PrivateMessage::getRecvId, session.getUserId());
-            updateWrapper.gt(PrivateMessage::getId, lastMaxReadedId);
-            updateWrapper.ne(PrivateMessage::getStatus, MessageStatus.RECALL.code());
-            updateWrapper.set(PrivateMessage::getStatus, MessageStatus.READED.code());
-            this.update(updateWrapper);
-            // 记录新的最大已读消息id
-            String key = StrUtil.join(":", RedisKey.IM_PRIVATE_READED_POSITION, friendId, session.getUserId());
-            redisTemplate.opsForValue().set(key, messageId, Constant.MAX_OFFLINE_MESSAGE_DAYS, TimeUnit.DAYS);
-        }
         log.info("消息已读，接收方id:{},发送方id:{}", session.getUserId(), friendId);
     }
 

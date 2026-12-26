@@ -31,6 +31,7 @@ export interface GroupInviteDTO {
 }
 
 export interface GroupMemberVO {
+  createdTime?: number;
   userId: number;
   showNickName: string;
   remarkNickName?: string;

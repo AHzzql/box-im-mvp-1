@@ -134,6 +134,7 @@ export default {
 				this.groupMessagesBuffer = [];
 				// 关闭加载离线标记
 				chatStore.setLoading(false);
+				chatStore.syncReadPositions().catch((e) => console.warn('核对读取位置失败，保留本地未读', e));
 				// 打印耗时
 				let t3 = new Date().getTime();
 				let size = messages[0].length + messages[1].length;
@@ -369,7 +370,7 @@ export default {
 			const convKey = this.$db.buildConversationKey(this.$enums.CONVERSATION_TYPE.PRIVATE, friendId);
 			// 消息已读处理，清空已读数量
 			if (m.type == this.$enums.MESSAGE_TYPE.READED) {
-				await chatStore.resetUnreadCount(convKey)
+				await chatStore.resetUnreadCount(convKey, m.id, true)
 				return;
 			}
 			// 消息回执处理,更新对方已读位置
@@ -456,8 +457,17 @@ export default {
 			// 消息已读处理
 			if (m.type == this.$enums.MESSAGE_TYPE.READED) {
 				// 我已读对方的消息，清空已读数量
-				await chatStore.resetUnreadCount(convKey)
-				await chatStore.resetAtMessage(convKey)
+				await chatStore.resetUnreadCount(convKey, m.id, true)
+				return;
+			}
+			// 与网页端一样更新原消息，不把回执插入会话。
+			if (m.type == this.$enums.MESSAGE_TYPE.RECEIPT) {
+				await chatStore.updateMessage(convKey, {
+					...(m.id && { id: m.id }),
+					localId: m.localId,
+					readedCount: m.readedCount,
+					receiptOk: m.receiptOk
+				});
 				return;
 			}
 			// 消息撤回

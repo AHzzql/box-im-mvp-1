@@ -274,10 +274,10 @@ const handlePrivateOfflineMessage = async (messages: PrivateMessageVO[]) => {
     conversation.maxMessageId = Math.max(conversation.maxMessageId, m.id ?? 0);
     conversation.maxSeqNo = Math.max(conversation.maxSeqNo, m.seqNo ?? 0);
     // 未读数量更新
-    if (m.selfSend || m.status == MESSAGE_STATUS.READED) {
-      // 会话中存在自己发的消息或已读消息，说明自己已经进入过会话
+    if (!m.selfSend && m.status == MESSAGE_STATUS.READED) {
+      // 自己发出的消息携带的是对方的读取状态。
       conversation.unreadCount = 0;
-    } else if (m.status != MESSAGE_STATUS.RECALL && m.type != MESSAGE_TYPE.TIP_TEXT) {
+    } else if (!m.selfSend && m.status != MESSAGE_STATUS.RECALL && m.type != MESSAGE_TYPE.TIP_TEXT) {
       // 未读加1
       conversation.unreadCount = conversation.unreadCount + 1;
     }
@@ -371,10 +371,10 @@ const handleGroupOfflineMessage = async (messages: GroupMessageVO[]) => {
     conversation.maxMessageId = Math.max(conversation.maxMessageId, m.id ?? 0);
     conversation.maxSeqNo = Math.max(conversation.maxSeqNo, m.seqNo ?? 0);
     // 未读数量更新
-    if (m.selfSend || m.status == MESSAGE_STATUS.READED) {
-      // 会话中存在自己发的消息或已读消息，说明自己已经进入过会话
+    if (!m.selfSend && m.status == MESSAGE_STATUS.READED) {
+      // 自己发出的消息携带的是对方的读取状态。
       conversation.unreadCount = 0;
-    } else if (m.status != MESSAGE_STATUS.RECALL && m.type != MESSAGE_TYPE.TIP_TEXT) {
+    } else if (!m.selfSend && m.status != MESSAGE_STATUS.RECALL && m.type != MESSAGE_TYPE.TIP_TEXT) {
       // 未读加1
       conversation.unreadCount = conversation.unreadCount + 1;
     }
@@ -488,7 +488,7 @@ const handlePrivateMessage = async (m: ChatMessage) => {
   const convKey = getDB().buildConversationKey(CONVERSATION_TYPE.PRIVATE, friendId);
   // 消息已读处理，清空已读数量
   if (m.type == MESSAGE_TYPE.READED) {
-    await chatStore.resetUnreadCount(convKey);
+    await chatStore.resetUnreadCount(convKey, m.id, true);
     return;
   }
   // 消息回执处理,更新对方已读位置
@@ -548,14 +548,14 @@ const handleGroupMessage = async (m: ChatMessage) => {
   // 消息已读处理
   if (m.type == MESSAGE_TYPE.READED) {
     // 我已读对方的消息，清空已读数量
-    await chatStore.resetUnreadCount(convKey);
-    await chatStore.resetAtMessage(convKey);
+    await chatStore.resetUnreadCount(convKey, m.id, true);
     return;
   }
   // 消息回执处理
   if (m.type == MESSAGE_TYPE.RECEIPT) {
     // 更新消息已读人数
     await chatStore.updateMessage(convKey, {
+      ...(m.id && { id: m.id }),
       localId: m.localId,
       readedCount: m.readedCount,
       receiptOk: m.receiptOk
@@ -617,6 +617,7 @@ const pullOfflineMessage = () => {
       privateMessagesBuffer.value = [];
       groupMessagesBuffer.value = []; // 关闭加载离线标记
       chatStore.setLoading(false);
+      chatStore.syncReadPositions().catch((e) => console.warn('核对读取位置失败，保留本地未读', e));
       // 打印耗时
       const size = (messages[0]?.length || 0) + (messages[1]?.length || 0);
       console.log('加载离线消息耗时:', Date.now() - timeStamp, ',消息数量:', size);

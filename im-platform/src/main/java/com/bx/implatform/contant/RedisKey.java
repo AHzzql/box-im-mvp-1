@@ -2,6 +2,10 @@ package com.bx.implatform.contant;
 
 public final class RedisKey {
 
+    // 只串行化同一账号在同一会话的阅读上报，不阻塞发消息或其他成员阅读。
+    public static final String IM_LOCK_PRIVATE_READ = "im:lock:read:private";
+    public static final String IM_LOCK_GROUP_READ = "im:lock:read:group";
+
     /**
      *  用户状态 无值:空闲  1:正在忙
      */

@@ -69,7 +69,39 @@ assert.equal(read(uploadService),upstream(uploadService)
   .replace("        wrapper.last(\"limit 1\");", "        wrapper.ne(FileInfo::getLifecycle, \"DELETING\");\n        wrapper.last(\"limit 1 FOR UPDATE\");")
   .replace("        fileInfo.setIsPermanent(isPermanent);\n        fileInfo.setUploadTime(new Date());\n        this.save(fileInfo);", "        fileInfo.setIsPermanent(isPermanent);\n        fileInfo.setUploadTime(new Date());\n        fileInfo.setLifecycle(\"ACTIVE\");\n        this.save(fileInfo);\n        media.uploaded(fileInfo);")
   .replace("        fileInfo.setIsPermanent(false);\n        fileInfo.setUploadTime(new Date());\n        this.save(fileInfo);", "        fileInfo.setIsPermanent(false);\n        fileInfo.setUploadTime(new Date());\n        fileInfo.setLifecycle(\"ACTIVE\");\n        this.save(fileInfo);\n        media.uploaded(fileInfo);"),uploadService);
-assert.deepEqual(changed.filter(p=>p && p!==appRequest && p!==uploadService && !transportPaths.has(p)), [], '核心目录有未授权改动');
+// 两端只允许已读动作、迟到帧的状态保护和重连核对。消息写入、排序、分页与补拉继续逐行比较。
+const stores = [web+'stores/chat.ts', app+'store/chatStore.js'];
+for (const path of stores) {
+  const phone = path.startsWith(app);
+  const original = upstream(path);
+  const code = read(path);
+  const first = phone ? '\t\tasync resetUnreadCount(' : '  const resetUnreadCount =';
+  const after = phone ? '\t\tasync resetAtMessage(' : '  const updateFromFriend =';
+  const actions = block(code, first, after);
+  assert.match(actions, /ownReadId[\s\S]*findPageMessage[\s\S]*saveConversation[\s\S]*syncReadPositions/);
+  assert.ok(!/loadOfflineMessage|historyMessage|saveMessage\(/.test(actions));
+  const pad = phone ? '\t\t\t' : '    ';
+  const deeper = pad+(phone?'\t':'  ');
+  const normalized = code.replace(actions,block(original,first,after))
+    .replace((phone ? '\t\t' : '  ')+'// 本人进度和对方回执 maxReadedId 相互独立。旧确认只能消去边界以内的未读。\n','')
+    .replace('    syncReadPositions,\n','')
+    .replace("import request from '@/utils/request';\n",'')
+    .replace('\t\t\tif (!conv) return;\n\t\t\tmessageId = messageId || conv.maxMessageId;', '\t\t\tmessageId = messageId || conv.maxMessageId;')
+    .replace(pad+'if (!m.selfSend && m.id && m.id <= (conv.ownReadId || 0) && m.status != MESSAGE_STATUS.RECALL) {\n'+
+      deeper+'m.status = MESSAGE_STATUS.READED;\n'+pad+'}\n','')
+    .replace('!message.selfSend && message.id > (conv.ownReadId || 0) && message.status != MESSAGE_STATUS.READED',
+      '!message.selfSend && message.status != MESSAGE_STATUS.READED')
+    .replace(pad+'// 推送可能比本次发送的响应更早到达。只合并同一条回执，不覆盖响应中的序号和状态。\n'+
+      pad+'if (m.seqNo && m.receipt && message.id && message.id == m.id && message.readedCount) {\n'+
+      deeper+'m.readedCount = Math.max(message.readedCount, m.readedCount || 0);\n'+
+      deeper+'m.receiptOk = message.receiptOk || m.receiptOk;\n'+pad+'}\n','')
+    .replace(pad+'// 迟到的群回执不能覆盖更新的统计，也不能命中其他会话的同名消息。\n'+
+      pad+'if (m.readedCount != null && m.receiptOk != null && !m.seqNo) {\n'+
+      deeper+'if (message.convKey !== convKey || (m.id && message.id && message.id != m.id)) return;\n'+
+      deeper+'if ((message.readedCount || 0) > m.readedCount || (message.receiptOk && !m.receiptOk)) return;\n'+pad+'}\n','');
+  assert.equal(normalized,original,path);
+}
+assert.deepEqual(changed.filter(p=>p && !stores.includes(p) && p!==appRequest && p!==uploadService && !transportPaths.has(p)), [], '核心目录有未授权改动');
 assert.equal(read(mq+'RedisMQPullTask.java')
   .replace("import org.springframework.context.event.ContextClosedEvent;\nimport org.springframework.context.event.EventListener;\n",'')
   .replace("    private volatile boolean stopping;\n\n    // 停止领取新批次；共享线程池中已排期的轮询可能晚于 Redis 连接关闭才执行。\n    @EventListener(ContextClosedEvent.class)\n    public void stopPolling() {\n        stopping = true;\n    }\n\n",'')
@@ -130,6 +162,29 @@ function same(path, first, after) {
   return source;
 }
 // 只撤销本轮的查询差异后逐行对照。主查询、历史条件优先级、删除和入群判定仍与原版比较。
+// 仅替回已读方法和可选群回执统计；入群条件、原查询和其余事务链仍做全文比较。
+function normalizeReads(service,kind,path) {
+  const original = upstream(path);
+  const group = kind === 'Group';
+  const end = '    @Override\n    public '+(group ? 'List<GroupMessageVO> loadHistoryMessage' : 'Long getMaxReadedId');
+  const method = block(service,'    @Override\n    @RedisLock(prefixKey = RedisKey.IM_LOCK_'+kind.toUpperCase()+'_READ', end);
+  assert.match(method,/MessageType.READED.code\(\)[\s\S]*msgInfo.setId\(messageId\)[\s\S]*MessageType.RECEIPT.code\(\)/);
+  let result = service.replace(method,block(original,'    @Override\n    public void readedMessage',end));
+  if (!group) {
+    assert.match(method,/getId, lastMaxReadedId\);\s*updateWrapper.le\(PrivateMessage::getId, messageId\);[\s\S]*CommitActions.afterCommit/);
+    return result;
+  }
+  assert.match(method,/requireVisibleMessage[\s\S]*while \(maxReadedId < messageId\)[\s\S]*orderByAsc\(GroupMessage::getId\)/);
+  result = result.replace(block(service,'    // 回执页只抓取一次','    private void validMessage'),
+    block(original,'    private List<Long> getReadedUserIds','    private void validMessage'))
+    .replaceAll('ReceiptReaders readers = null;', 'Map<Object, Object> maxIdMap = null;');
+  for (const pad of [' '.repeat(20),' '.repeat(16)]) {
+    result = result.replace(pad+'if (readers == null) readers = receiptReaders(m.getGroupId(), key);\n'+pad+'readers.fill(m, vo);',
+      pad+'if (Objects.isNull(maxIdMap)) {\n'+pad+'    maxIdMap = redisTemplate.opsForHash().entries(key);\n'+pad+'}\n'+
+      pad+'int count = getReadedUserIds(maxIdMap, m.getId(), m.getSendId()).size();\n'+pad+'vo.setReadedCount(count);');
+  }
+  return result;
+}
 function normalizeLookups(source,kind,path) {
   const original = upstream(path);
   const privateChat = kind === 'Private';
@@ -172,7 +227,7 @@ for (const kind of ['Private', 'Group']) {
   assert.match(service, /@RedisLock\(prefixKey = RedisKey\.IM_LOCK_\w+_MESSAGE_SAVE, key = "#message\.\w+", throughTransaction = true\)/);
   assert.equal(service.match(/outbox\.enqueue\(message, sendMessage\)/g).length,2);
   assert.match(service,/requests\.claim\([\s\S]*?request\.messageId\(\) != null[\s\S]*?message\.setFileId\(media.bindMessage\([\s\S]*?proxy\.saveMessage\(message\)/);
-  const normalized=normalizeLookups(service,kind,path)
+  const normalized=normalizeLookups(normalizeReads(service,kind,path),kind,path)
     .replace('import com.bx.implatform.media.MediaService;\n','')
     .replace('    private final MediaService media;\n','')
     .replace('        message.setFileId(media.bindMessage(session.getUserId(), dto.getType(), dto.getContent()));\n','')
@@ -213,9 +268,16 @@ same(home, 'const handleSystemMessage =', 'const onSwitchFullScreen =');
 same(entry, 'handleSystemMessage(msg) {', 'loadFriendInfo(id, callback) {');
 const desktopQueue = same(chat, 'const processReqQueue =', 'const sendTextMessage =');
 const mobileQueue = same(box, 'async processSendMessage(conv, message, localMessage) {', 'async resetMessages()');
-same(home, 'const handlePrivateOfflineMessage =', 'const handlePrivateMessage =');
-same(home, 'const pullOfflineMessage =', 'const onReconnectWs');
-same(entry, '\t\tpullOfflineMessage() {', '\t\tasync handlePrivateMessage(m)');
+const normalizeOffline = (path, first, after, pad) => {
+  const expected = block(upstream(path),first,after)
+    .replace('chatStore.setLoading(false);', "chatStore.setLoading(false);\n"+pad+"chatStore.syncReadPositions().catch((e) => console.warn('核对读取位置失败，保留本地未读', e));")
+    .replaceAll('if (m.selfSend || m.status == MESSAGE_STATUS.READED) {\n      // 会话中存在自己发的消息或已读消息，说明自己已经进入过会话\n      conversation.unreadCount = 0;\n    } else if (m.status != MESSAGE_STATUS.RECALL',
+      'if (!m.selfSend && m.status == MESSAGE_STATUS.READED) {\n      // 自己发出的消息携带的是对方的读取状态。\n      conversation.unreadCount = 0;\n    } else if (!m.selfSend && m.status != MESSAGE_STATUS.RECALL');
+  assert.equal(block(read(path),first,after), expected, first);
+};
+normalizeOffline(home, 'const handlePrivateOfflineMessage =', 'const handlePrivateMessage =','');
+normalizeOffline(home, 'const pullOfflineMessage =', 'const onReconnectWs','      ');
+normalizeOffline(entry, '\t\tpullOfflineMessage() {', '\t\tasync handlePrivateMessage(m)','\t\t\t\t');
 assert.equal(read(app + 'store/groupStore.js'), upstream(app + 'store/groupStore.js').replace('\t\t\t\tgroup.rtcInfo = {};\n', ''));
 console.log('PASS 原版核心文件、发送队列、本地库、离线合并和补拉路径对照');
 

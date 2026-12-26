@@ -64,8 +64,8 @@ export default {
 			this.readedMembers = [];
 			this.unreadMembers = [];
 			this.groupMembers.forEach(member => {
-				// 发送者和已退群的不显示
-				if (member.userId == this.message.sendId || member.quit) {
+				// 发送者、已退群和消息发送后才入群的成员不显示
+				if (member.userId == this.message.sendId || member.quit || Number(member.createdTime) > Number(this.message.sendTime)) {
 					return;
 				}
 				// 区分已读还是未读

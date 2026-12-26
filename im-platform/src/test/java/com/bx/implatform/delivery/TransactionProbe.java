@@ -91,6 +91,16 @@ public final class TransactionProbe {
             check(locks.getLock(RedisKey.IM_LOCK_PRIVATE_MESSAGE_SAVE+":"+conv).isHeldByCurrentThread(),
                     "外层事务完成前仍持有原会话锁");
             verifyResults(app, db, message, a, b);
+            String readKey = RedisKey.IM_PRIVATE_READED_POSITION + ":" + a + ":" + b;
+            String readLock = RedisKey.IM_LOCK_PRIVATE_READ + ":" + a + ":" + b;
+            db.update("UPDATE im_private_message SET status=1 WHERE id=?", message.getId());
+            session(b);
+            app.getBean(PrivateMessageService.class).readedMessage(a, message.getId());
+            session(a);
+            check(db.queryForObject("SELECT status FROM im_private_message WHERE id=?", Integer.class, message.getId()) == 3,
+                    "同一事务能看到已读状态");
+            check(!cache.hasKey(readKey) && locks.getLock(readLock).isHeldByCurrentThread(),
+                    "提交前不推进已读缓存且保持方向锁");
             OfflineMessageHeadsProbe.verify(db, app.getBean(GroupMessageMapper.class), group, groupMessage.getId());
 
             // 只领取本连接的未提交样本，不向外发送消息。
@@ -103,11 +113,12 @@ public final class TransactionProbe {
             String privateKey = RedisKey.IM_PRIVATE_MESSAGE_MAX_ID + ":" + conv;
             String groupKey = RedisKey.IM_GROUP_MESSAGE_MAX_ID + ":" + group;
             check(!cache.hasKey(privateKey) && !cache.hasKey(groupKey), "提交前不发布末条缓存");
-            return new String[]{conv,Long.toString(group),privateKey,groupKey};
+            return new String[]{conv,Long.toString(group),privateKey,groupKey,readKey,readLock};
         });
         check(db.queryForObject(totals,Integer.class,localId,groupLocal,localId,groupLocal,"P:"+keys[0],"G:"+keys[1]) == 0,
                 "回滚后请求、消息、投递记录全部消失");
         check(!cache.hasKey(keys[2]) && !cache.hasKey(keys[3]), "回滚后仍无末条缓存");
+        check(!cache.hasKey(keys[4]) && !locks.getLock(keys[5]).isLocked(), "回滚不推进已读缓存且释放方向锁");
         check(!locks.getLock(RedisKey.IM_LOCK_PRIVATE_MESSAGE_SAVE+":"+keys[0]).isLocked()
                 && !locks.getLock(RedisKey.IM_LOCK_GROUP_MESSAGE_SAVE+":"+keys[1]).isLocked(), "回滚后两把会话锁已释放");
     }

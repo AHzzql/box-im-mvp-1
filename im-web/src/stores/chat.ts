@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import request from '@/utils/request';
 import { historyPrivateMessage } from '@/api/privateMessage';
 import { historyGroupMessage } from '@/api/groupMessage';
 import type { UserVO } from '@/api/user/types';
@@ -233,6 +234,9 @@ export const useChatStore = defineStore('chat', () => {
       conv.maxSeqNo = Math.max(conv.maxSeqNo, m.seqNo);
       conv.maxMessageId = Math.max(conv.maxMessageId, m.id);
     }
+    if (!m.selfSend && m.id && m.id <= (conv.ownReadId || 0) && m.status != MESSAGE_STATUS.RECALL) {
+      m.status = MESSAGE_STATUS.READED;
+    }
     // 会话未读加1
     if (!m.selfSend && m.status != MESSAGE_STATUS.READED && m.status != MESSAGE_STATUS.RECALL && m.type != MESSAGE_TYPE.TIP_TEXT) {
       conv.unreadCount = conv.unreadCount + 1;
@@ -298,6 +302,16 @@ export const useChatStore = defineStore('chat', () => {
       if (!message) {
         return;
       }
+    }
+    // 迟到的群回执不能覆盖更新的统计，也不能命中其他会话的同名消息。
+    if (m.readedCount != null && m.receiptOk != null && !m.seqNo) {
+      if (message.convKey !== convKey || (m.id && message.id && message.id != m.id)) return;
+      if ((message.readedCount || 0) > m.readedCount || (message.receiptOk && !m.receiptOk)) return;
+    }
+    // 推送可能比本次发送的响应更早到达。只合并同一条回执，不覆盖响应中的序号和状态。
+    if (m.seqNo && m.receipt && message.id && message.id == m.id && message.readedCount) {
+      m.readedCount = Math.max(message.readedCount, m.readedCount || 0);
+      m.receiptOk = message.receiptOk || m.receiptOk;
     }
     // 通过属性拷贝的方式对字段更新
     Object.assign(message, m);
@@ -632,7 +646,7 @@ export const useChatStore = defineStore('chat', () => {
     conv.sendNickName = '';
     conv.maxMessageId = Math.max(conv.maxMessageId, message.id ?? 0);
     conv.maxSeqNo = Math.max(conv.maxSeqNo, message.seqNo ?? 0);
-    if (!message.selfSend && message.status != MESSAGE_STATUS.READED) {
+    if (!message.selfSend && message.id > (conv.ownReadId || 0) && message.status != MESSAGE_STATUS.READED) {
       conv.unreadCount = conv.unreadCount + 1;
     }
     if (isActive(convKey)) {
@@ -716,11 +730,55 @@ export const useChatStore = defineStore('chat', () => {
     }
   };
 
-  const resetUnreadCount = async (convKey: string) => {
+  // 本人进度和对方回执 maxReadedId 相互独立。旧确认只能消去边界以内的未读。
+  const resetUnreadCount = async (convKey: string, messageId: number, remote = false) => {
     const conv = conversationMap.value.get(convKey);
-    if (conv) {
-      conv.unreadCount = 0;
-      await getDB().saveConversation(conv);
+    if (!conv || !messageId || messageId <= (conv.ownReadId || 0)) return;
+    const before = conv.unreadCount;
+    const latest = conv.maxMessageId;
+    let remaining = 0;
+    // 通常确认的是末条，无须读库。跨端迟到时只查本地尾段，不按稀疏的消息 id 相减。
+    if (messageId < latest && before > 0) {
+      for (let end = conv.maxSeqNo; end > 0 && remaining < before; end -= 100) {
+        const page = await getDB().findPageMessage(convKey, Math.max(1, end - 99), end);
+        if (conversationMap.value.get(convKey) !== conv || messageId <= (conv.ownReadId || 0)) return;
+        if (!page.length) break;
+        for (const m of page) {
+          if (m.id > messageId && !m.deleted && !m.selfSend && m.status != MESSAGE_STATUS.READED &&
+              m.status != MESSAGE_STATUS.RECALL && m.type != MESSAGE_TYPE.TIP_TEXT) remaining++;
+        }
+        if (page.some((m) => m.id <= messageId)) break;
+      }
+    }
+    conv.ownReadId = messageId;
+    conv.unreadCount = Math.min(before, remaining) + Math.max(0, conv.unreadCount - before);
+    // 当前窗口仍由原版定位/可见性逻辑清除 @ 提示，其他终端按边界清除。
+    if (remote && conv.lastAtMessageId <= messageId) {
+      conv.atAll = false;
+      conv.atMe = false;
+      conv.lastAtMessageId = -1;
+    }
+    await getDB().saveConversation(conv);
+  };
+
+  const syncReadPositions = async () => {
+    const userId = getDB().userId;
+    const pending = conversations.value.filter((c) =>
+      (c.type == CONVERSATION_TYPE.PRIVATE || c.type == CONVERSATION_TYPE.GROUP) &&
+      (c.unreadCount > 0 || c.atMe || c.atAll));
+    for (let i = 0; i < pending.length; i += 64) {
+      const batch = pending.slice(i, i + 64);
+      const friendIds = batch.filter((c) => c.type == CONVERSATION_TYPE.PRIVATE).map((c) => c.targetId);
+      const groupIds = batch.filter((c) => c.type == CONVERSATION_TYPE.GROUP).map((c) => c.targetId);
+      if (!friendIds.length && !groupIds.length) continue;
+      const result = await request<{ friends: Record<number, number>; groups: Record<number, number> }>({
+        url: '/message/read/positions', method: 'post', data: { friendIds, groupIds }
+      });
+      for (const c of batch) {
+        if (getDB().userId !== userId) return;
+        const positions = c.type == CONVERSATION_TYPE.PRIVATE ? result.friends : result.groups;
+        if (positions[c.targetId]) await resetUnreadCount(c.key, positions[c.targetId], true);
+      }
     }
   };
 
@@ -815,6 +873,7 @@ export const useChatStore = defineStore('chat', () => {
     moveTop,
     readedMessage,
     resetUnreadCount,
+    syncReadPositions,
     resetAtMessage,
     refreshAtMessage,
     updateFromFriend,

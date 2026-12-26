@@ -89,8 +89,8 @@ const loadReadedUser = async () => {
   readedMembers.value = [];
   unreadMembers.value = [];
   groupMembers.value.forEach((member) => {
-    // 发送者和已退群的不显示
-    if (member.userId == props.message.sendId || member.quit) {
+    // 发送者、已退群和消息发送后才入群的成员不显示
+    if (member.userId == props.message.sendId || member.quit || Number(member.createdTime) > Number(props.message.sendTime)) {
       return;
     }
     // 区分已读还是未读

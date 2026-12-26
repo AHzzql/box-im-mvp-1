@@ -1,7 +1,11 @@
 package com.bx.implatform.vo;
 
+import com.bx.imcommon.serializer.DateToLongSerializer;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
+
+import java.util.Date;
 
 @Data
 @Schema(description = "群成员信息VO")
@@ -18,6 +22,10 @@ public class GroupMemberVO {
 
     @Schema(description = "头像")
     private String headImage;
+
+    @Schema(description = "入群时间")
+    @JsonSerialize(using = DateToLongSerializer.class)
+    private Date createdTime;
 
     @Schema(description = "是否已退出")
     private Boolean quit;

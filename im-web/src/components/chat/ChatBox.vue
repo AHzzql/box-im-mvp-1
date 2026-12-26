@@ -735,23 +735,33 @@ const scrollToMessage = (id: string | number, delay: number, times: number) => {
   }, delay);
 };
 
+const pendingReads = new Set<string>();
 const readedMessage = async () => {
-  if (props.conversation.unreadCount > 0) {
-    const convKey = props.conversation.key;
-    const tid = props.conversation.targetId;
-    const messageId = props.conversation.maxMessageId;
-    await chatStore.resetUnreadCount(convKey);
+  const { key: convKey, targetId: tid, maxMessageId: messageId, unreadCount } = props.conversation;
+  if (!unreadCount || !messageId) return;
+  const userId = getDB().userId;
+  const key = convKey + ':' + messageId;
+  if (pendingReads.has(key)) return;
+  pendingReads.add(key);
+  try {
     if (isGroup.value) {
       await readedGroupMessage(tid, messageId);
     } else {
       await readedPrivateMessage(tid, messageId);
     }
+    if (getDB().userId === userId) await chatStore.resetUnreadCount(convKey, messageId);
+  } catch (e) {
+    console.warn('已读位置未确认，保留未读提示', e);
+  } finally {
+    pendingReads.delete(key);
   }
 };
 
 const loadReaded = async (friendId: number) => {
+  const convKey = props.conversation.key;
+  const userId = getDB().userId;
   const messageId = await getPrivateMaxReadedId(friendId);
-  await chatStore.readedMessage(props.conversation.key, messageId);
+  if (getDB().userId === userId) await chatStore.readedMessage(convKey, messageId);
 };
 
 const onScroll = async (e: Event) => {
