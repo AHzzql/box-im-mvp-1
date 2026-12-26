@@ -537,4 +537,48 @@ for (const phone of [false, true]) {
   assert.equal(inbox.chatStore.loading, false);
   assert.deepEqual(written, [12], '未变动的群资料不反复落库');
   console.log('PASS', phone ? '手机' : '电脑', '重叠重连合并，按已提交进度补拉；群备注、头像按需更新');
+
+  // 实时写还没提交就重连。写失败后从原游标取回同一条，实时重投不再触发副作用。
+  const receiveOnce = runInNewContext('receiveOnce', inbox);
+  const local = new Map();
+  const blocked = Promise.withResolvers();
+  const incoming = { id: 21, localId: 'failed-live', convKey: 'P:2' };
+  inbox.getDB = () => ({ findMessageByLocalId: async key => local.get(key) });
+  let cursor = 17;
+  const recovered = [];
+  const applyOne = m => receiveOnce(m.convKey, m, async () => {
+    local.set(m.localId, m);
+    cursor = m.id;
+    recovered.push(m.id);
+  });
+  inbox.chatStore.findMaxMessageId = type => type === types.PRIVATE ? cursor : committedGroup;
+  const from = [];
+  const load = async id => {
+    from.push(id);
+    return id < incoming.id ? [incoming] : [];
+  };
+  inbox.pullPrivateOfflineMessage = inbox.loadPrivateOfflineMessage = load;
+  inbox.handlePrivateOfflineMessage = async rows => {
+    for (const m of rows) {
+      local.set(m.localId, m);
+      cursor = m.id;
+      recovered.push(m.id);
+    }
+  };
+  inbox.handlePrivateMessage = applyOne;
+  const failed = assert.rejects(receiveOnce(incoming.convKey, incoming, () => blocked.promise), /本地写失败/);
+  await nextTurn();
+  const recovering = reconnect();
+  receive(3, { ...incoming });
+  await nextTurn();
+  assert.deepEqual(from, [], '有在途写时不得提前读进度');
+  assert.equal(inbox.chatStore.loading, true);
+  blocked.reject(Error('本地写失败'));
+  await Promise.all([failed, recovering]);
+  await reconnect();
+  assert.deepEqual(from, [17, 21]);
+  assert.deepEqual(recovered, [21]);
+  assert.equal(inbox.chatStore.loading, false);
+  assert.equal(local.size, 1);
+  console.log('PASS', phone ? '手机' : '电脑', '重连遇在途写失败：17 补到 21，缓冲重投去重，下轮游标 21');
 }
