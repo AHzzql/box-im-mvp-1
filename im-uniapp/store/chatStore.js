@@ -9,6 +9,24 @@ import pinia from './index.js'
 import useUserStore from './userStore.js';
 import useFriendStore from './friendStore.js';
 import useGroupStore from './groupStore.js';
+const localWrites = new WeakMap();
+// 接收、发送响应和读取确认共享同一份会话快照。仅串行本会话的本地写入，不等待网络发消息。
+const writeInOrder = async (map, key, apply) => {
+	const conv = map.get(key);
+	if (!conv) return;
+	const run = async () => {
+		if (map.get(key) === conv) await apply(conv);
+	};
+	const previous = localWrites.get(conv);
+	const write = previous ? previous.then(run, run) : run();
+	localWrites.set(conv, write);
+	try {
+		await write;
+	} finally {
+		if (localWrites.get(conv) === write) localWrites.delete(conv);
+	}
+};
+
 export default defineStore('chatStore', {
 	state: () => {
 		return {
@@ -115,43 +133,48 @@ export default defineStore('chatStore', {
 			}
 		},
 		async insertMessage(convKey, m) {
-			const conv = this.conversationMap.get(convKey);
-			conv.lastContent = messageUtil.previewContent(m);
-			conv.lastSendTime = m.sendTime;
-			conv.optTime = m.sendTime;
-			// 其他成员发的消息显示发送昵称
-			conv.sendNickName = m.selfSend ? '' : m.sendNickName;
-			// 记录会话最大消息id
-			if (m.id && m.seqNo) {
-				conv.maxMessageId = Math.max(conv.maxMessageId, m.id)
-				conv.maxSeqNo = Math.max(conv.maxSeqNo, m.seqNo)
-				await getDB().saveConversation(toRaw(conv));
-			}
-			if (!m.selfSend && m.id && m.id <= (conv.ownReadId || 0) && m.status != MESSAGE_STATUS.RECALL) {
-				m.status = MESSAGE_STATUS.READED;
-			}
-			// 会话未读加1
-			if (!m.selfSend && m.status != MESSAGE_STATUS.READED &&
-				m.status != MESSAGE_STATUS.RECALL && m.type != MESSAGE_TYPE.TIP_TEXT) {
-				conv.unreadCount++;
-			}
-			// 是否有人@我（已读、已撤回的消息不再设置）
-			if (!m.selfSend && m.atUserIds && m.status != MESSAGE_STATUS.READED
-				&& m.status != MESSAGE_STATUS.RECALL) {
-				const userId = useUserStore(pinia).userInfo.id;
-				if (m.atUserIds.indexOf(userId) >= 0) {
-					conv.atMe = true;
-					conv.lastAtMessageId = m.id;
+			return writeInOrder(this.conversationMap, convKey, async (conv) => {
+				// 先准备本条消息带来的变化，事务提交前不推进同步进度或更新界面。
+				const change = {};
+				change.lastContent = messageUtil.previewContent(m);
+				change.lastSendTime = m.sendTime;
+				change.optTime = m.sendTime;
+				// 其他成员发的消息显示发送昵称
+				change.sendNickName = m.selfSend ? '' : m.sendNickName;
+				// 记录会话最大消息id
+				if (m.id && m.seqNo) {
+					change.maxMessageId = Math.max(conv.maxMessageId, m.id)
+					change.maxSeqNo = Math.max(conv.maxSeqNo, m.seqNo)
 				}
-				if (m.atUserIds.indexOf(-1) >= 0) {
-					conv.atAll = true;
-					conv.lastAtMessageId = m.id;
+				if (!m.selfSend && m.id && m.id <= (conv.ownReadId || 0) && m.status != MESSAGE_STATUS.RECALL) {
+					m.status = MESSAGE_STATUS.READED;
 				}
-			}
-			// 间隔大于10分钟插入时间显示
-			if (!conv.lastTimeTip || (conv.lastTimeTip < m.sendTime - 600 * 1000)) {
-				conv.lastTimeTip = m.sendTime;
-				if (this.isActive(convKey)) {
+				// 会话未读加1
+				if (!m.selfSend && m.status != MESSAGE_STATUS.READED &&
+					m.status != MESSAGE_STATUS.RECALL && m.type != MESSAGE_TYPE.TIP_TEXT) {
+					change.unreadCount = conv.unreadCount + 1;
+				}
+				// 是否有人@我（已读、已撤回的消息不再设置）
+				if (!m.selfSend && m.atUserIds && m.status != MESSAGE_STATUS.READED
+					&& m.status != MESSAGE_STATUS.RECALL) {
+					const userId = useUserStore(pinia).userInfo.id;
+					if (m.atUserIds.indexOf(userId) >= 0) {
+						change.atMe = true;
+						change.lastAtMessageId = m.id;
+					}
+					if (m.atUserIds.indexOf(-1) >= 0) {
+						change.atAll = true;
+						change.lastAtMessageId = m.id;
+					}
+				}
+				// 间隔大于10分钟插入时间显示
+				const showTime = !conv.lastTimeTip || conv.lastTimeTip < m.sendTime - 600 * 1000;
+				if (showTime) change.lastTimeTip = m.sendTime;
+				m.convKey = conv.key;
+				await getDB().saveConversationAndMessage([{ ...toRaw(conv), ...change }], [toRaw(m)]);
+				if (this.conversationMap.get(convKey) !== conv) return;
+				Object.assign(conv, change);
+				if (showTime && this.isActive(convKey)) {
 					const timeTipMessage = {
 						convKey: conv.key,
 						localId: nextSnowflakeId(),
@@ -160,76 +183,105 @@ export default defineStore('chatStore', {
 					};
 					this.messages.push(timeTipMessage);
 				}
-			}
-			// 标记所属会话
-			m.convKey = conv.key;
-			// 如果是当前打开的会话窗口
-			if (this.isActive(convKey)) {
-				if (!this.hasMoreNextMessage) {
-					// 消息插入底部
-					this.messages.push(m);
-					this.maxSeqNo = conv.maxSeqNo;
-					// 积压数量过大时，主动释放掉一部分消息，避免消息堆积占影响渲染效率
-					if (this.isInBottom && this.messages.length > 100) {
-						await this.resetMessages(convKey)
+				// 如果是当前打开的会话窗口
+				if (this.isActive(convKey)) {
+					if (!this.hasMoreNextMessage) {
+						// 消息插入底部
+						this.messages.push(m);
+						this.maxSeqNo = conv.maxSeqNo;
+						// 积压数量过大时，主动释放掉一部分消息，避免消息堆积占影响渲染效率
+						if (this.isInBottom && this.messages.length > 100) {
+							await this.resetMessages(convKey)
+						}
+					}
+					if (!this.isInBottom) {
+						// 滚动条不在底部，需要展示新消息数量
+						this.newMessageSize++;
 					}
 				}
-				if (!this.isInBottom) {
-					// 滚动条不在底部，需要展示新消息数量
-					this.newMessageSize++;
-				}
-			}
-			await getDB().saveConversationAndMessage([toRaw(conv)], [toRaw(m)])
+			});
 		},
 		async updateMessage(convKey, m) {
-			const conv = this.conversationMap.get(convKey);
-			// 查询原消息
-			let message = this.messages.find(m1 => m.localId == m1.localId);
-			if (!message) {
-				message = await getDB().findMessageByLocalId(m.localId);
+			return writeInOrder(this.conversationMap, convKey, async (conv) => {
+				// 查询原消息
+				let message = this.messages.find(m1 => m.localId == m1.localId);
 				if (!message) {
-					return;
-				}
-			}
-			// 迟到的群回执不能覆盖更新的统计，也不能命中其他会话的同名消息。
-			if (m.readedCount != null && m.receiptOk != null && !m.seqNo) {
-				if (message.convKey !== convKey || (m.id && message.id && message.id != m.id)) return;
-				if ((message.readedCount || 0) > m.readedCount || (message.receiptOk && !m.receiptOk)) return;
-			}
-			// 推送可能比本次发送的响应更早到达。只合并同一条回执，不覆盖响应中的序号和状态。
-			if (m.seqNo && m.receipt && message.id && message.id == m.id && message.readedCount) {
-				m.readedCount = Math.max(message.readedCount, m.readedCount || 0);
-				m.receiptOk = message.receiptOk || m.receiptOk;
-			}
-			// 通过属性拷贝的方式对字段更新
-			Object.assign(message, m);
-			await getDB().saveMessage(toRaw(message));
-			// 记录会话最大消息id
-			if (m.id && m.seqNo) {
-				conv.maxMessageId = Math.max(conv.maxMessageId, m.id)
-				conv.maxSeqNo = Math.max(conv.maxSeqNo, m.seqNo)
-				await getDB().saveConversation(toRaw(conv));
-			}
-		},
-		async deleteMessage(convKey, m) {
-			// 删除旧消息
-			await getDB().deleteMessageByLocalId(m.localId);
-			if (this.isActive(convKey)) {
-				for (let idx in this.messages) {
-					// 已经发送成功的，根据id删除
-					if (this.messages[idx].localId == m.localId) {
-						this.messages.splice(idx, 1);
-						break;
+					message = await getDB().findMessageByLocalId(m.localId);
+					if (!message) {
+						return;
 					}
 				}
-			}
-			// 清空lastContent
-			const conv = this.conversationMap.get(convKey)
-			if (m.id && m.id == conv.maxMessageId) {
-				conv.lastContent = '';
-				conv.sendNickName = '';
-				await getDB().saveConversation(toRaw(conv))
-			}
+				if (message.deleted) return;
+				// 迟到的群回执不能覆盖更新的统计，也不能命中其他会话的同名消息。
+				if (m.readedCount != null && m.receiptOk != null && !m.seqNo) {
+					if (message.convKey !== convKey || (m.id && message.id && message.id != m.id)) return;
+					if ((message.readedCount || 0) > m.readedCount || (message.receiptOk && !m.receiptOk)) return;
+				}
+				// 推送可能比本次发送的响应更早到达。只合并同一条回执，不覆盖响应中的序号和状态。
+				if (m.seqNo && m.receipt && message.id && message.id == m.id && message.readedCount) {
+					m.readedCount = Math.max(message.readedCount, m.readedCount || 0);
+					m.receiptOk = message.receiptOk || m.receiptOk;
+				}
+				// 发送成功时连同原占位消息一起提交进度；普通回执只更新消息。
+				if (m.id && m.seqNo) {
+					const maxMessageId = Math.max(conv.maxMessageId, m.id);
+					const maxSeqNo = Math.max(conv.maxSeqNo, m.seqNo);
+					await getDB().saveConversationAndMessage(
+						[{ ...toRaw(conv), maxMessageId, maxSeqNo }], [{ ...toRaw(message), ...toRaw(m) }]
+					);
+					conv.maxMessageId = maxMessageId;
+					conv.maxSeqNo = maxSeqNo;
+				} else {
+					await getDB().saveMessage({ ...toRaw(message), ...toRaw(m) });
+				}
+				Object.assign(message, m);
+			});
+		},
+		async deleteMessage(convKey, m) {
+			return writeInOrder(this.conversationMap, convKey, async (conv) => {
+				if (m.id && m.seqNo) {
+					// 只读本地一页，不为更新摘要拉取历史。已确认删除的消息仍保留同步序号。
+					const tail = m.id === conv.maxMessageId || Number(m.sendTime) === conv.lastSendTime;
+					const end = tail && conv.maxSeqNo - m.seqNo < 30 ? conv.maxSeqNo : m.seqNo;
+					const rows = await getDB().findPageMessage(convKey, tail ? Math.max(1, end - 29) : end, end);
+					const saved = rows.find((row) => row.id === m.id && row.localId === m.localId);
+					if (!saved || saved.deleted) return;
+					const change = {};
+					if (!saved.selfSend && saved.id > (conv.ownReadId || 0) && saved.status !== MESSAGE_STATUS.READED &&
+							saved.status !== MESSAGE_STATUS.RECALL && saved.type !== MESSAGE_TYPE.TIP_TEXT) {
+						change.unreadCount = Math.max(0, conv.unreadCount - 1);
+					}
+					if (conv.lastAtMessageId === saved.id) {
+						change.atMe = false;
+						change.atAll = false;
+						change.lastAtMessageId = -1;
+					}
+					if (tail) {
+						const last = this.filterInvalidMessage(convKey, rows).filter((row) => row.id !== saved.id).pop();
+						change.lastContent = last ? messageUtil.previewContent(last) : '';
+						change.sendNickName = last && !last.selfSend ? last.sendNickName : '';
+						if (last) {
+							change.lastSendTime = Number(last.sendTime);
+							if (conv.optTime === conv.lastSendTime) change.optTime = change.lastSendTime;
+						}
+					}
+					const { id, localId, seqNo, sendTime, type } = saved;
+					const marker = { id, localId, seqNo, sendTime, type, convKey, deleted: true, content: '' };
+					await getDB().saveConversationAndMessage([{ ...toRaw(conv), ...change }], [marker]);
+					Object.assign(conv, change);
+				} else {
+					await getDB().deleteMessageByLocalId(m.localId);
+				}
+				if (this.isActive(convKey)) {
+					for (let idx in this.messages) {
+						// 已经发送成功的，根据id删除
+						if (this.messages[idx].localId == m.localId) {
+							this.messages.splice(idx, 1);
+							break;
+						}
+					}
+				}
+			});
 		},
 		// 重置消息到底部30条
 		async resetMessages(convKey) {
@@ -587,44 +639,46 @@ export default defineStore('chatStore', {
 			}
 		},
 		async readedMessage(convKey, messageId) {
-			const conv = this.conversationMap.get(convKey);
-			// 没传messageId就是整个会话已读
-			if (!conv) return;
-			messageId = messageId || conv.maxMessageId;
-			if (conv && conv.maxReadedId < messageId) {
-				conv.maxReadedId = Math.min(conv.maxMessageId, messageId);
-				await getDB().saveConversation(toRaw(conv));
-			}
+			return writeInOrder(this.conversationMap, convKey, async (conv) => {
+				// 没传messageId就是整个会话已读
+				if (!conv) return;
+				messageId = messageId || conv.maxMessageId;
+				if (conv && conv.maxReadedId < messageId) {
+					conv.maxReadedId = Math.min(conv.maxMessageId, messageId);
+					await getDB().saveConversation(toRaw(conv));
+				}
+			});
 		},
 		// 本人进度和对方回执 maxReadedId 相互独立。旧确认只能消去边界以内的未读。
 		async resetUnreadCount(convKey, messageId, remote = false) {
-			const conv = this.conversationMap.get(convKey);
-			if (!conv || !messageId || messageId <= (conv.ownReadId || 0)) return;
-			const before = conv.unreadCount;
-			const latest = conv.maxMessageId;
-			let remaining = 0;
-			// 通常确认的是末条，无须读库。跨端迟到时只查本地尾段，不按稀疏的消息 id 相减。
-			if (messageId < latest && before > 0) {
-				for (let end = conv.maxSeqNo; end > 0 && remaining < before; end -= 100) {
-					const page = await getDB().findPageMessage(convKey, Math.max(1, end - 99), end);
-					if (this.conversationMap.get(convKey) !== conv || messageId <= (conv.ownReadId || 0)) return;
-					if (!page.length) break;
-					for (const m of page) {
-						if (m.id > messageId && !m.deleted && !m.selfSend && m.status != MESSAGE_STATUS.READED &&
-								m.status != MESSAGE_STATUS.RECALL && m.type != MESSAGE_TYPE.TIP_TEXT) remaining++;
+			return writeInOrder(this.conversationMap, convKey, async (conv) => {
+				if (!conv || !messageId || messageId <= (conv.ownReadId || 0)) return;
+				const before = conv.unreadCount;
+				const latest = conv.maxMessageId;
+				let remaining = 0;
+				// 通常确认的是末条，无须读库。跨端迟到时只查本地尾段，不按稀疏的消息 id 相减。
+				if (messageId < latest && before > 0) {
+					for (let end = conv.maxSeqNo; end > 0 && remaining < before; end -= 100) {
+						const page = await getDB().findPageMessage(convKey, Math.max(1, end - 99), end);
+						if (this.conversationMap.get(convKey) !== conv || messageId <= (conv.ownReadId || 0)) return;
+						if (!page.length) break;
+						for (const m of page) {
+							if (m.id > messageId && !m.deleted && !m.selfSend && m.status != MESSAGE_STATUS.READED &&
+									m.status != MESSAGE_STATUS.RECALL && m.type != MESSAGE_TYPE.TIP_TEXT) remaining++;
+						}
+						if (page.some((m) => m.id <= messageId)) break;
 					}
-					if (page.some((m) => m.id <= messageId)) break;
 				}
-			}
-			conv.ownReadId = messageId;
-			conv.unreadCount = Math.min(before, remaining) + Math.max(0, conv.unreadCount - before);
-			// 当前窗口仍由原版定位/可见性逻辑清除 @ 提示，其他终端按边界清除。
-			if (remote && conv.lastAtMessageId <= messageId) {
-				conv.atAll = false;
-				conv.atMe = false;
-				conv.lastAtMessageId = -1;
-			}
-			await getDB().saveConversation(toRaw(conv));
+				conv.ownReadId = messageId;
+				conv.unreadCount = Math.min(before, remaining) + Math.max(0, conv.unreadCount - before);
+				// 当前窗口仍由原版定位/可见性逻辑清除 @ 提示，其他终端按边界清除。
+				if (remote && conv.lastAtMessageId <= messageId) {
+					conv.atAll = false;
+					conv.atMe = false;
+					conv.lastAtMessageId = -1;
+				}
+				await getDB().saveConversation(toRaw(conv));
+			});
 		},
 
 		async syncReadPositions() {

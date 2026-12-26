@@ -69,19 +69,48 @@ assert.equal(read(uploadService),upstream(uploadService)
   .replace("        wrapper.last(\"limit 1\");", "        wrapper.ne(FileInfo::getLifecycle, \"DELETING\");\n        wrapper.last(\"limit 1 FOR UPDATE\");")
   .replace("        fileInfo.setIsPermanent(isPermanent);\n        fileInfo.setUploadTime(new Date());\n        this.save(fileInfo);", "        fileInfo.setIsPermanent(isPermanent);\n        fileInfo.setUploadTime(new Date());\n        fileInfo.setLifecycle(\"ACTIVE\");\n        this.save(fileInfo);\n        media.uploaded(fileInfo);")
   .replace("        fileInfo.setIsPermanent(false);\n        fileInfo.setUploadTime(new Date());\n        this.save(fileInfo);", "        fileInfo.setIsPermanent(false);\n        fileInfo.setUploadTime(new Date());\n        fileInfo.setLifecycle(\"ACTIVE\");\n        this.save(fileInfo);\n        media.uploaded(fileInfo);"),uploadService);
-// 两端只允许已读动作、迟到帧的状态保护和重连核对。消息写入、排序、分页与补拉继续逐行比较。
+// 两端仅归一化读取确认、迟到帧与联合提交位置。排序、分页与补拉继续逐行比较。
 const stores = [web+'stores/chat.ts', app+'store/chatStore.js'];
 for (const path of stores) {
   const phone = path.startsWith(app);
   const original = upstream(path);
-  const code = read(path);
+  // 只剥离本地同会话写入保护，原来的消息查找、去重、回执和窗口处理仍逐行核对。
+  const step = phone ? '\t' : '  ';
+  const pad = step.repeat(phone ? 3 : 2);
+  const map = phone ? 'this.conversationMap' : 'conversationMap.value';
+  let code = read(path);
+  const queue = block(code, 'const localWrites =', phone ? 'export default defineStore(' : 'export const useChatStore =');
+  assert.match(queue,/new WeakMap[\s\S]*previous\.then\(run, run\)[\s\S]*localWrites\.delete\(conv\)/);
+  code = code.replace(queue, '');
+  for (const name of ['insertMessage', 'updateMessage', 'readedMessage', 'resetUnreadCount']) {
+    const marker = phone ? '\t\tasync '+name+'(' : '  const '+name+' = async (';
+    const method = block(code, marker, phone ? '\n\t\t},' : '\n  };');
+    const header = pad+'return writeInOrder('+map+', convKey, async (conv) => {\n';
+    const body = block(method, header, '\n'+pad+'});').slice(header.length);
+    const lookup = pad+'const conv = '+map+'.get(convKey)'+(!phone && ['insertMessage','updateMessage'].includes(name) ? '!' : '')+';\n';
+    code = code.replace(header+body+'\n'+pad+'});', lookup + body.split('\n').map(l=>l.slice(step.length)).join('\n'));
+  }
+  const endMethod = phone ? '\n\t\t},' : '\n  };';
+  // 删除已确认的消息必须与会话摘要共同落库；未发送的本地记录保留原路径。
+  const del = phone ? '\t\tasync deleteMessage(' : '  const deleteMessage =';
+  const oldDelete = block(original, del, endMethod);
+  const currentDelete = block(code, del, endMethod);
+  const oldUI = block(oldDelete, pad+'if ('+(phone?'this.':'')+'isActive(',pad+'// 清空lastContent');
+  const display = oldUI.trimEnd().split('\n').map(line=>step+line).join('\n');
+  assert.ok(currentDelete.endsWith(display+'\n'+pad+'});'));
+  assert.match(currentDelete,/writeInOrder\([\s\S]*findPageMessage\([\s\S]*saved\.deleted[\s\S]*deleted: true[\s\S]*saveConversationAndMessage\([\s\S]*Object\.assign\(conv, change\);[\s\S]*deleteMessageByLocalId/);
+  code = code.replace(currentDelete,oldDelete)
+    .replace(pad+'if (message.deleted) return;\n'+pad+'// 迟到的群回执', pad+'// 迟到的群回执');
+  const oldAck = block(original, pad+'// 通过属性拷贝的方式对字段更新',endMethod);
+  const ack = block(code, pad+'// 发送成功时连同原占位消息一起提交进度',endMethod);
+  assert.match(ack,/m\.id && m\.seqNo[\s\S]*saveConversationAndMessage\([\s\S]*conv\.maxMessageId = maxMessageId;[\s\S]*conv\.maxSeqNo = maxSeqNo;[\s\S]*else [\s\S]*saveMessage\([\s\S]*Object\.assign\(message, m\);$/);
+  code = code.replace(ack, oldAck);
   const first = phone ? '\t\tasync resetUnreadCount(' : '  const resetUnreadCount =';
   const after = phone ? '\t\tasync resetAtMessage(' : '  const updateFromFriend =';
   const actions = block(code, first, after);
   assert.match(actions, /ownReadId[\s\S]*findPageMessage[\s\S]*saveConversation[\s\S]*syncReadPositions/);
   assert.ok(!/loadOfflineMessage|historyMessage|saveMessage\(/.test(actions));
-  const pad = phone ? '\t\t\t' : '    ';
-  const deeper = pad+(phone?'\t':'  ');
+  const deeper = pad+step;
   const normalized = code.replace(actions,block(original,first,after))
     .replace((phone ? '\t\t' : '  ')+'// 本人进度和对方回执 maxReadedId 相互独立。旧确认只能消去边界以内的未读。\n','')
     .replace('    syncReadPositions,\n','')
@@ -99,7 +128,28 @@ for (const path of stores) {
       pad+'if (m.readedCount != null && m.receiptOk != null && !m.seqNo) {\n'+
       deeper+'if (message.convKey !== convKey || (m.id && message.id && message.id != m.id)) return;\n'+
       deeper+'if ((message.readedCount || 0) > m.readedCount || (message.receiptOk && !m.receiptOk)) return;\n'+pad+'}\n','');
-  assert.equal(normalized,original,path);
+  // 对照上游仅移动原联合提交点，保留原字段计算、时间提示、滑动窗口和内存裁剪。
+  const before = phone ? '\t\tasync insertMessage(' : '  const insertMessage =';
+  const end = phone ? '\t\tasync updateMessage(' : '  const updateMessage =';
+  const insert = block(original, before, end);
+  const oldTime = block(insert, pad+'if (!conv.lastTimeTip', pad+'// 如果是当前打开的会话窗口');
+  const tip = block(oldTime, deeper+'if (', pad+'}\n'+pad+'// 标记所属会话')
+    .split('\n').map(line=>line.slice(deeper.length-pad.length)).join('\n').replace('if (','if (showTime && ');
+  const time = phone ? 'm.sendTime' : 'Number(m.sendTime)';
+  const args = phone ? '[{ ...toRaw(conv), ...change }], [toRaw(m)]' : '[{ ...conv, ...change }], [m]';
+  const expected = insert
+    .replace(deeper+'await getDB().saveConversation(toRaw(conv));\n','')
+    .replace('conv.unreadCount++;','conv.unreadCount = conv.unreadCount + 1;')
+    .replace(/^([ \t]*)conv\.(\w+) = /gm,'$1change.$2 = ')
+    .replace('change.lastContent =', '// 先准备本条消息带来的变化，事务提交前不推进同步进度或更新界面。\n' +
+      pad+'const change'+(phone?'':': Partial<Conversation>')+' = {};\n'+pad+'change.lastContent =')
+    .replace(pad+'await getDB().saveConversationAndMessage('+(phone?'[toRaw(conv)], [toRaw(m)])':'[conv], [m]);')+'\n','')
+    .replace(oldTime.replace('conv.lastTimeTip =','change.lastTimeTip ='),
+      pad+'const showTime = !conv.lastTimeTip || conv.lastTimeTip < '+time+' - 600 * 1000;\n' +
+      pad+'if (showTime) change.lastTimeTip = '+time+';\n'+pad+'m.convKey = conv.key;\n' +
+      pad+'await getDB().saveConversationAndMessage('+args+');\n'+pad+'if ('+map+'.get(convKey) !== conv) return;\n'+pad+'Object.assign(conv, change);\n'+tip);
+  assert.equal(block(normalized,before,end),expected,path+': insertMessage');
+  assert.equal(normalized.replace(expected,insert),original,path);
 }
 assert.deepEqual(changed.filter(p=>p && !stores.includes(p) && p!==appRequest && p!==uploadService && !transportPaths.has(p)), [], '核心目录有未授权改动');
 assert.equal(read(mq+'RedisMQPullTask.java')
@@ -201,7 +251,19 @@ function normalizeLookups(source,kind,path) {
     .replace(/(messages = appendLastMessageInConversation\([^\n]+), minDate\);/,'$1);')
     .replace(filter+scoped,'        Date minDate = DateUtils.addDays(new Date(), Math.toIntExact(-Constant.MAX_OFFLINE_MESSAGE_DAYS));\n'+filter);
   if (privateChat) {
+    assert.ok(result.includes('@Value("${im.offline.private-upper-bound:false}")'));
+    assert.ok(result.includes('if (privateOfflineUpperBound && minId > 0) {'));
     return result.replace('// 与历史查询使用相同的离线时间窗口','// 只能拉取最近1个月的消息')
+      .replace('import org.springframework.beans.factory.annotation.Value;\n', '')
+      .replace('    @Value("${im.offline.private-upper-bound:false}")\n    private boolean privateOfflineUpperBound;\n\n', '')
+      .replace('        // 低频会话可跳过尾部无关消息。上界与主查询共用快照，不作为新的同步进度。\n' +
+        '        if (privateOfflineUpperBound && minId > 0) {\n' +
+        '            wrapper.apply("""\n' +
+        '                    id <= GREATEST(\n' +
+        '                        IFNULL((SELECT MAX(id) FROM im_private_message WHERE recv_id = {0} AND id > {1}), 0),\n' +
+        '                        IFNULL((SELECT MAX(id) FROM im_private_message WHERE send_id = {0} AND id > {1}), 0))\n' +
+        '                    """, session.getUserId(), minId);\n' +
+        '        }\n', '')
       .replace('        List<String> conversations = fIds.stream().map(id -> ConvUtil.buildConvKey(session.getUserId(), id)).toList();\n','');
   }
   return result
@@ -269,15 +331,17 @@ same(entry, 'handleSystemMessage(msg) {', 'loadFriendInfo(id, callback) {');
 const desktopQueue = same(chat, 'const processReqQueue =', 'const sendTextMessage =');
 const mobileQueue = same(box, 'async processSendMessage(conv, message, localMessage) {', 'async resetMessages()');
 const normalizeOffline = (path, first, after, pad) => {
-  const expected = block(upstream(path),first,after)
-    .replace('chatStore.setLoading(false);', "chatStore.setLoading(false);\n"+pad+"chatStore.syncReadPositions().catch((e) => console.warn('核对读取位置失败，保留本地未读', e));")
+  const original = block(upstream(path), first, after);
+  const time = block(original, pad+'// 会话时间', pad+'// 记录会话最大消息id');
+  const cursor = block(original, pad+'// 记录会话最大消息id', pad+(path===home ? '// 未读数量更新' : '// 会话未读加1'));
+  const expected = original
+    .replaceAll(time+cursor, cursor+pad+'// 删除标记占用原序号，但不产生预览、未读和提醒。\n'+pad+'if (m.deleted) continue;\n'+time)
     .replaceAll('if (m.selfSend || m.status == MESSAGE_STATUS.READED) {\n      // 会话中存在自己发的消息或已读消息，说明自己已经进入过会话\n      conversation.unreadCount = 0;\n    } else if (m.status != MESSAGE_STATUS.RECALL',
       'if (!m.selfSend && m.status == MESSAGE_STATUS.READED) {\n      // 自己发出的消息携带的是对方的读取状态。\n      conversation.unreadCount = 0;\n    } else if (!m.selfSend && m.status != MESSAGE_STATUS.RECALL');
   assert.equal(block(read(path),first,after), expected, first);
 };
-normalizeOffline(home, 'const handlePrivateOfflineMessage =', 'const handlePrivateMessage =','');
-normalizeOffline(home, 'const pullOfflineMessage =', 'const onReconnectWs','      ');
-normalizeOffline(entry, '\t\tpullOfflineMessage() {', '\t\tasync handlePrivateMessage(m)','\t\t\t\t');
+normalizeOffline(home, 'const handlePrivateOfflineMessage =', 'const handlePrivateMessage =','    ');
+normalizeOffline(entry, '\t\tasync handlePrivateOfflineMessage(', '\t\tasync handlePrivateMessage(m)','\t\t\t\t');
 assert.equal(read(app + 'store/groupStore.js'), upstream(app + 'store/groupStore.js').replace('\t\t\t\tgroup.rtcInfo = {};\n', ''));
 console.log('PASS 原版核心文件、发送队列、本地库、离线合并和补拉路径对照');
 
@@ -322,7 +386,7 @@ for (const phone of [false, true]) {
   assert.deepEqual(localUpdates,[['P:2','retry-1']]);
   assert.deepEqual(retried,[['P:2','retry-1','同一条']]);
   // 取实际实时回调使用的写入保护，覆盖重复并发、离线已入库、同会话有序和提交后清理。
-  const live = block(read(phone ? entry : home),'const liveWrites =',phone ? 'export default {' : 'const router = useRouter();');
+  const live = block(read(phone ? entry : home),'let offlineSync',phone ? 'export default {' : 'const router = useRouter();');
   const records = new Map([['offline',{convKey:'P:2',id:9}]]);
   const guard = runInNewContext((phone ? live : stripTypeScriptTypes(live))+'\n({receiveOnce,liveWrites})',{
     getDB:()=>({findMessageByLocalId:async key=>records.get(key)})
@@ -365,4 +429,112 @@ for (const phone of [false, true]) {
     ['group', 'g2']
   ]);
   console.log('PASS', phone ? '手机' : '电脑', '串行发送、私群独立缓冲、直接分发');
+
+  // 在真实重连入口阻塞资料请求，再在群消息入库期间交错推入私聊。
+  const directory = Promise.withResolvers();
+  const groupWrite = Promise.withResolvers();
+  const overlap = Promise.withResolvers();
+  let committedGroup = 42;
+  const pulls = [], order = [];
+  const types = { PRIVATE: 1, GROUP: 2 };
+  const room = { type: types.GROUP, targetId: 12, showName: '旧名称', headImage: 'old', isTop: true, isDnd: true };
+  const group = { id: 12, name: '群名称', showGroupName: '本人群备注', headImageThumb: 'new' };
+  const written = [];
+  const ctx = {
+    findByGroup: id => id === room.targetId ? room : undefined,
+    toRaw: c => c, getDB: () => ({ saveConversation: c => written.push(c.targetId) })
+  };
+  const refresh = phone ?
+    runInNewContext('({findByGroup,' + block(read(stores[1]), '\t\tasync updateFromGroup(group) {', '\t\tasync refreshMinSeqNo(') + '})', ctx) :
+    runInNewContext(stripTypeScriptTypes(block(read(stores[0]), 'const updateFromGroup =', 'const setLoading =')) +
+      '\n({updateFromGroup})', ctx);
+  Object.assign(inbox.chatStore, refresh);
+  const pull = kind => async id => {
+    pulls.push([kind, id]);
+    return [kind + '-offline'];
+  };
+  Object.assign(inbox.chatStore, {
+    setLoading(value) { this.loading = value; },
+    findMaxMessageId: type => type === types.PRIVATE ? 17 : committedGroup,
+    syncReadPositions: async () => order.push('synced')
+  });
+  Object.assign(inbox, {
+    isExit: phone ? false : { value: false }, reconnecting: phone ? true : { value: true },
+    CONVERSATION_TYPE: types, $enums: { CONVERSATION_TYPE: types },
+    friendStore: { pullFriends: () => directory.promise, refreshOnline() {} },
+    groupStore: { groups: [group], pullGroups: async () => [] },
+    loadPrivateOfflineMessage: pull('p'), loadGroupOfflineMessage: pull('g'),
+    pullPrivateOfflineMessage: pull('p'), pullGroupOfflineMessage: pull('g'),
+    handlePrivateOfflineMessage: async rows => order.push(...rows),
+    handleGroupOfflineMessage: async rows => order.push(...rows),
+    handlePrivateMessage: async m => order.push(m),
+    handleGroupMessage: async m => {
+      order.push(m);
+      if (m === 'g3') await groupWrite.promise;
+      if (m === 'g6') {
+        await overlap.promise;
+        committedGroup = 64;
+      }
+    },
+    console: { log() {} }
+  });
+  const component = read(phone ? entry : home);
+  const original = upstream(phone ? entry : home);
+  for (const kind of ['Private', 'Group']) {
+    const cursor = 'const max'+kind+'MessageId = chatStore.findMaxMessageId(' +
+      (phone ? 'this.$enums.' : '') + 'CONVERSATION_TYPE.'+kind.toUpperCase()+');';
+    const request = (phone ? 'this.pull' : 'load') + kind + 'OfflineMessage(max'+kind+'MessageId)';
+    for (const part of [cursor, request]) assert.ok(original.includes(part) && component.includes(part), part);
+  }
+  const reconnect = phone ?
+    runInNewContext(live + '\nObject.assign(this,{' +
+      block(component, '\t\tasync pullOfflineMessage(', '\t\tasync handlePrivateOfflineMessage(') +
+      block(component, '\t\tonReconnectWs() {', '\t\tcloseSplashscreen() {') +
+      '}); () => this.onReconnectWs()', inbox) :
+    runInNewContext(stripTypeScriptTypes(live + block(component, 'const pullOfflineMessage =', 'const reconnectWs =')) +
+      '\nonReconnectWs', inbox);
+  const firstSync = reconnect();
+  assert.equal(inbox.chatStore.loading, true);
+  receive(3, 'p3');
+  receive(4, 'g3');
+  await nextTurn();
+  assert.deepEqual(order, []);
+  assert.deepEqual(pulls, []);
+  directory.resolve();
+  await nextTurn();
+  assert.deepEqual(pulls, [['p', 17], ['g', 42]]);
+  assert.deepEqual(order, ['p-offline', 'g-offline', 'p1', 'p3', 'g1', 'g3']);
+  receive(3, 'p4');
+  receive(4, 'g4');
+  assert.equal(inbox.chatStore.loading, true);
+  assert.equal(order.length, 6);
+  groupWrite.resolve();
+  await firstSync;
+  assert.deepEqual(order, ['p-offline', 'g-offline', 'p1', 'p3', 'g1', 'g3', 'p4', 'g4', 'synced']);
+  assert.equal(inbox.chatStore.loading, false);
+  assert.deepEqual(written, [12]);
+  assert.deepEqual([room.showName, room.headImage, room.isTop, room.isDnd], ['本人群备注', 'new', true, true]);
+  receive(3, 'p5');
+  assert.equal(order.at(-1), 'p5');
+  console.log('PASS', phone ? '手机' : '电脑', '重连先缓冲、分别按原游标拉取、跨私群交错入队排空后恢复直达');
+
+  // 在一次群消息写入尚未提交时再次重连：不可并行拉取，合并为一次补查已提交的位置。
+  order.length = pulls.length = 0;
+  const nextSync = reconnect();
+  receive(4, 'g6');
+  await nextTurn();
+  assert.deepEqual(order, ['p-offline', 'g-offline', 'g6']);
+  reconnect();
+  reconnect();
+  receive(3, 'p7');
+  await nextTurn();
+  assert.deepEqual(pulls, [['p', 17], ['g', 42]]);
+  assert.equal(inbox.chatStore.loading, true);
+  overlap.resolve();
+  await nextSync;
+  assert.deepEqual(pulls, [['p', 17], ['g', 42], ['p', 17], ['g', 64]]);
+  assert.deepEqual(order, ['p-offline', 'g-offline', 'g6', 'p-offline', 'g-offline', 'p7', 'synced']);
+  assert.equal(inbox.chatStore.loading, false);
+  assert.deepEqual(written, [12], '未变动的群资料不反复落库');
+  console.log('PASS', phone ? '手机' : '电脑', '重叠重连合并，按已提交进度补拉；群备注、头像按需更新');
 }

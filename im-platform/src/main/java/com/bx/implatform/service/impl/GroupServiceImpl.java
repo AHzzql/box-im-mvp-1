@@ -159,14 +159,26 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
                 vo.setHeadImage(group.getHeadImage());
                 vo.setHeadImageThumb(group.getHeadImageThumb());
             }
-            if (!Objects.equals(group.getHeadImage(),vo.getHeadImage()) || !Objects.equals(group.getHeadImageThumb(),vo.getHeadImageThumb())) {
-                media.avatar(session.getUserId(),group.getId(),vo.getHeadImage(),vo.getHeadImageThumb());
+            boolean avatarChanged = !Objects.equals(group.getHeadImage(), vo.getHeadImage())
+                    || !Objects.equals(group.getHeadImageThumb(), vo.getHeadImageThumb());
+            if (avatarChanged) {
+                media.avatar(session.getUserId(), group.getId(), vo.getHeadImage(), vo.getHeadImageThumb());
             }
-            group.setHeadImage(vo.getHeadImage());
-            group.setHeadImageThumb(vo.getHeadImageThumb());
-            group.setName(vo.getName());
-            group.setNotice(vo.getNotice());
-            this.updateById(group);
+            // 未提交公告沿用原值；空串表示主动清空。
+            String notice = vo.getNotice() == null ? group.getNotice() : vo.getNotice();
+            if (avatarChanged || !Objects.equals(group.getName(), vo.getName()) || !Objects.equals(group.getNotice(), notice)) {
+                group.setHeadImage(vo.getHeadImage());
+                group.setHeadImageThumb(vo.getHeadImageThumb());
+                group.setName(vo.getName());
+                group.setNotice(notice);
+                this.updateById(group);
+                // 群列表按本人所在的成员行增量拉取。公共资料变化才推进全群版本，不覆盖较新的个人设置。
+                groupMemberService.update(Wrappers.<GroupMember>lambdaUpdate()
+                        .eq(GroupMember::getGroupId, group.getId())
+                        .eq(GroupMember::getQuit, false)
+                        .and(w -> w.lt(GroupMember::getVersion, member.getVersion()).or().isNull(GroupMember::getVersion))
+                        .set(GroupMember::getVersion, member.getVersion()));
+            }
         }
         log.info("修改群聊，群聊id:{},群聊名称:{}", group.getId(), group.getName());
         return convert(group, member);

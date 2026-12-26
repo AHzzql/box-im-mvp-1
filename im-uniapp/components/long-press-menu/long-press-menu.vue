@@ -70,8 +70,12 @@ export default {
 				this.close();
 			}
 		},
-		onTouchEnd() {
+		onTouchEnd(e) {
 			this.isTouchMove = false;
+			// #ifdef H5
+			// 长按松手后浏览器可能补发一次点击，落在新出现的遮罩上会立即关闭菜单。
+			if (this.isShowMenu) e.preventDefault();
+			// #endif
 		},
 		onSelectMenu(item) {
 			this.$emit("select", item);

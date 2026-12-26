@@ -453,7 +453,7 @@ export default {
 							data: data
 						});
 					}
-					chatStore.deleteMessage(convKey, message);
+					await chatStore.deleteMessage(convKey, message);
 				}
 			})
 		},

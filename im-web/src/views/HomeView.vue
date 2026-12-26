@@ -93,6 +93,7 @@ import { setTitleTip } from '@/utils/title';
 import tipAudioUrl from '@/assets/audio/tip.mp3';
 
 // 实时推送与离线补拉可能包含同一记录。先按会话串行检查本地库，再更新未读、摘要和提醒。
+let offlineSync: { again: boolean } | undefined;
 const liveWrites = new Map<string, Promise<void>>();
 const receiveOnce = async (convKey: string, m: ChatMessage, apply: () => Promise<void>) => {
   const previous = liveWrites.get(convKey) || Promise.resolve();
@@ -267,12 +268,14 @@ const handlePrivateOfflineMessage = async (messages: PrivateMessageVO[]) => {
       }
       conversationMap.set(friendId, conversation);
     }
-    // 会话时间
-    conversation.lastSendTime = Number(m.sendTime);
-    conversation.optTime = Number(m.sendTime);
     // 记录会话最大消息id
     conversation.maxMessageId = Math.max(conversation.maxMessageId, m.id ?? 0);
     conversation.maxSeqNo = Math.max(conversation.maxSeqNo, m.seqNo ?? 0);
+    // 删除标记占用原序号，但不产生预览、未读和提醒。
+    if (m.deleted) continue;
+    // 会话时间
+    conversation.lastSendTime = Number(m.sendTime);
+    conversation.optTime = Number(m.sendTime);
     // 未读数量更新
     if (!m.selfSend && m.status == MESSAGE_STATUS.READED) {
       // 自己发出的消息携带的是对方的读取状态。
@@ -364,12 +367,14 @@ const handleGroupOfflineMessage = async (messages: GroupMessageVO[]) => {
       }
       conversationMap.set(groupId, conversation);
     }
-    // 会话时间
-    conversation.lastSendTime = Number(m.sendTime);
-    conversation.optTime = Number(m.sendTime);
     // 记录会话最大消息id
     conversation.maxMessageId = Math.max(conversation.maxMessageId, m.id ?? 0);
     conversation.maxSeqNo = Math.max(conversation.maxSeqNo, m.seqNo ?? 0);
+    // 删除标记占用原序号，但不产生预览、未读和提醒。
+    if (m.deleted) continue;
+    // 会话时间
+    conversation.lastSendTime = Number(m.sendTime);
+    conversation.optTime = Number(m.sendTime);
     // 未读数量更新
     if (!m.selfSend && m.status == MESSAGE_STATUS.READED) {
       // 自己发出的消息携带的是对方的读取状态。
@@ -598,52 +603,77 @@ const handleGroupMessage = async (m: ChatMessage) => {
   }
 };
 
-const pullOfflineMessage = () => {
-  const timeStamp = Date.now();
+const pullOfflineMessage = async (refresh = false) => {
+  // 一次只合并一轮。再次重连时先完成在途写入，再从已提交的位置补拉。
+  if (offlineSync) {
+    offlineSync.again = true;
+    return;
+  }
+  const sync = { again: false };
+  offlineSync = sync;
+  const active = () => !isExit.value && offlineSync === sync;
   chatStore.setLoading(true);
-  const maxPrivateMessageId = chatStore.findMaxMessageId(CONVERSATION_TYPE.PRIVATE);
-  const maxGroupMessageId = chatStore.findMaxMessageId(CONVERSATION_TYPE.GROUP);
-  Promise.all([loadPrivateOfflineMessage(maxPrivateMessageId), loadGroupOfflineMessage(maxGroupMessageId)])
-    .then(async (messages) => {
-      // 处理离线消息
-      await handlePrivateOfflineMessage(messages[0] || []);
-      await handleGroupOfflineMessage(messages[1] || []); // 处理缓冲区收到的实时消息
-      for (const m of privateMessagesBuffer.value) {
-        await handlePrivateMessage(m);
+  try {
+    if (liveWrites.size) await Promise.allSettled(liveWrites.values());
+    do {
+      if (!active()) return;
+      refresh = refresh || sync.again;
+      sync.again = false;
+      if (refresh) {
+        await Promise.all([friendStore.pullFriends(), groupStore.pullGroups()]);
+        if (!active()) return;
+        void friendStore.refreshOnline();
       }
-      for (const m of groupMessagesBuffer.value) {
-        await handleGroupMessage(m);
-      } // 清空缓冲区
-      privateMessagesBuffer.value = [];
-      groupMessagesBuffer.value = []; // 关闭加载离线标记
-      chatStore.setLoading(false);
-      chatStore.syncReadPositions().catch((e) => console.warn('核对读取位置失败，保留本地未读', e));
-      // 打印耗时
+      refresh = true;
+      // 群资料和会话并行初始化；沿用只在名称、头像变化时写库的更新方法。
+      for (const group of groupStore.groups) {
+        if (!active()) return;
+        await chatStore.updateFromGroup(group);
+      }
+      if (!active()) return;
+      const timeStamp = Date.now();
+      const maxPrivateMessageId = chatStore.findMaxMessageId(CONVERSATION_TYPE.PRIVATE);
+      const maxGroupMessageId = chatStore.findMaxMessageId(CONVERSATION_TYPE.GROUP);
+      const messages = await Promise.all([loadPrivateOfflineMessage(maxPrivateMessageId), loadGroupOfflineMessage(maxGroupMessageId)]);
+      if (!active()) return;
+      if (sync.again) continue;
+      await handlePrivateOfflineMessage(messages[0] || []);
+      if (!active()) return;
+      await handleGroupOfflineMessage(messages[1] || []);
+      if (!active()) return;
+      // 只移除本批处理成功的前缀。等待另一类消息写入时，新到的消息留到下一批。
+      while (!sync.again && (privateMessagesBuffer.value.length || groupMessagesBuffer.value.length)) {
+        const privateCount = privateMessagesBuffer.value.length;
+        const groupCount = groupMessagesBuffer.value.length;
+        for (let i = 0; i < privateCount; i++) {
+          await handlePrivateMessage(privateMessagesBuffer.value[i]);
+          if (!active()) return;
+        }
+        privateMessagesBuffer.value.splice(0, privateCount);
+        for (let i = 0; i < groupCount; i++) {
+          await handleGroupMessage(groupMessagesBuffer.value[i]);
+          if (!active()) return;
+        }
+        groupMessagesBuffer.value.splice(0, groupCount);
+      }
       const size = (messages[0]?.length || 0) + (messages[1]?.length || 0);
       console.log('加载离线消息耗时:', Date.now() - timeStamp, ',消息数量:', size);
-    })
-    .catch((e) => {
-      console.log(e);
-      ElMessage.error('拉取离线消息失败');
-      onExit();
-    });
+    } while (sync.again);
+    chatStore.setLoading(false);
+    chatStore.syncReadPositions().catch((e) => console.warn('核对读取位置失败，保留本地未读', e));
+  } catch (e) {
+    if (!active()) return;
+    console.log(e);
+    ElMessage.error('拉取离线消息失败');
+    onExit();
+  } finally {
+    if (offlineSync === sync) offlineSync = undefined;
+  }
 };
 
 const onReconnectWs = () => {
-  // 重连成功
   reconnecting.value = false;
-  // 重新加载群和好友
-  Promise.all([friendStore.pullFriends(), groupStore.pullGroups()])
-    .then(() => {
-      // 拉取离线消息
-      pullOfflineMessage();
-      // 刷新好友在线状态
-      void friendStore.refreshOnline();
-    })
-    .catch(() => {
-      ElMessage.error('初始化失败');
-      onExit();
-    });
+  return pullOfflineMessage(true);
 };
 
 const reconnectWs = () => {
@@ -811,6 +841,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  isExit.value = true;
   eventBus.off('openUserInfo', onOpenUserInfo);
   eventBus.off('openGroupInfo', onOpenGroupInfo);
   eventBus.off('openFullImage', onOpenFullImage);

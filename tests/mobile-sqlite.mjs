@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
+import { runInNewContext } from 'node:vm';
 const driver = new URL('../im-uniapp/db/sqliteDriver.js', import.meta.url);
 registerHooks({
   load(url, ctx, next) {
@@ -60,6 +61,59 @@ try {
   assert.equal((await db.findPageMessage('1-7', 1, 2000)).length, 1002);
   assert.deepEqual(await db.findPageMessage('1-7', 973, 1002), rows.slice(-30));
   assert.deepEqual(await db.findPageMessage('2-7', 1, 20), [group]);
+  // 调用手机 store 的真实收消息方法。只在内存库拒绝一条写入，核对同一事务的回滚和重试。
+  const store = readFileSync(new URL('../im-uniapp/store/chatStore.js', import.meta.url), 'utf8');
+  const insert = store.slice(store.indexOf('async insertMessage('), store.indexOf('async resetMessages(')) +
+    store.slice(store.indexOf('filterInvalidMessage(convKey, localMessages) {'),store.indexOf('appendTimeTipMessage(convKey, localMessages) {'));
+  const conv = { key: '1-7', maxMessageId: 1002, maxSeqNo: 1002, lastContent: '原消息', unreadCount: 0 };
+  await db.saveConversation(conv);
+  const queue = store.slice(store.indexOf('const localWrites ='), store.indexOf('export default defineStore('));
+  const chat = runInNewContext(queue + '({ conversationMap, isActive: () => true, messages: [], isInBottom: true, ' + insert + '})', {
+    conversationMap: new Map([[conv.key, conv]]), getDB: () => db, toRaw: c => c,
+    messageUtil: { previewContent: m => m.content }, nextSnowflakeId: () => 'tip',
+    MESSAGE_STATUS: { READED: 3, RECALL: 2 }, MESSAGE_TYPE: { TIP_TIME: 20, TIP_TEXT: 21 }
+  });
+  const incoming = { ...rows[0], id: 1003, seqNo: 1003, localId: 'p1003', content: '新消息', type: 0, status: 0 };
+  const sqlite = opened.get(db.dbName);
+  sqlite.exec(`CREATE TEMP TRIGGER reject_insert BEFORE INSERT ON messages
+    WHEN NEW.localId = 'p1003' BEGIN SELECT RAISE(ABORT, 'reject_p1003'); END;`);
+  await assert.rejects(chat.insertMessage(conv.key, { ...incoming }), /reject_p1003/);
+  assert.equal(await db.findMessageByLocalId(incoming.localId), undefined);
+  assert.equal((await db.findConversationByKey(conv.key)).maxMessageId, 1002);
+  assert.deepEqual([conv.maxMessageId, conv.maxSeqNo, conv.lastContent, conv.unreadCount], [1002, 1002, '原消息', 0]);
+  assert.equal(chat.messages.length, 0);
+  sqlite.exec('DROP TRIGGER reject_insert');
+  await chat.insertMessage(conv.key, { ...incoming });
+  assert.equal((await db.findMessageByLocalId(incoming.localId)).content, '新消息');
+  const saved = await db.findConversationByKey(conv.key);
+  for (const c of [conv, saved]) {
+    assert.deepEqual([c.maxMessageId, c.maxSeqNo, c.lastContent, c.unreadCount], [1003, 1003, '新消息', 1]);
+  }
+  assert.equal(chat.messages.filter(m => m.id === 1003).length, 1);
+  console.log('PASS 手机 SQLite：收消息与同步进度同事务回滚，重试只增加一条未读');
+  // 消息、会话都使用实际驱动的事务；模拟存储拒绝更新，不能只写入半份状态。
+  sqlite.exec(`CREATE TEMP TRIGGER reject_commit BEFORE INSERT ON messages
+    WHEN NEW.localId IN ('p1003','sending') BEGIN SELECT RAISE(ABORT, 'reject_commit'); END;`);
+  await assert.rejects(chat.deleteMessage(conv.key, incoming), /reject_commit/);
+  assert.equal((await db.findConversationByKey(conv.key)).unreadCount, 1);
+  assert.equal((await db.findMessageByLocalId(incoming.localId)).content, '新消息');
+  assert.ok(chat.messages.some(m => m.id === incoming.id));
+  const outgoing = { ...incoming, localId:'sending', selfSend:true, id:0, seqNo:0, content:'待发' };
+  chat.messages.push(outgoing);
+  const ack = {id:1004, seqNo:1004, localId:'sending'};
+  await assert.rejects(chat.updateMessage(conv.key, ack), /reject_commit/);
+  assert.equal(outgoing.id, 0);
+  assert.equal(conv.maxMessageId, 1003);
+  assert.equal((await db.findConversationByKey(conv.key)).maxMessageId, 1003);
+  sqlite.exec('DROP TRIGGER reject_commit');
+  await chat.deleteMessage(conv.key, incoming);
+  const marker = await db.findMessageByLocalId(incoming.localId);
+  assert.deepEqual([marker.seqNo, marker.deleted, marker.content],[1003,true,'']);
+  assert.equal((await db.findConversationByKey(conv.key)).unreadCount,0);
+  await chat.updateMessage(conv.key, ack);
+  assert.equal((await db.findMessageByLocalId(outgoing.localId)).seqNo,1004);
+  assert.equal((await db.findConversationByKey(conv.key)).maxMessageId,1004);
+  console.log('PASS 手机 SQLite：删除占位、摘要、发送确认与游标同步回滚及重试');
   await db.close();
   await db.open(23);
   assert.equal(opened.size, 1);

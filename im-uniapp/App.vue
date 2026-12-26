@@ -9,6 +9,7 @@ import { isAccessTokenExpired } from './common/auth';
 import UNI_APP from '@/.env.js'
 
 // 实时推送与离线补拉可能包含同一记录。先按会话串行检查本地库，再更新未读、摘要和提醒。
+let offlineSync;
 const liveWrites = new Map();
 const receiveOnce = async (convKey, m, apply) => {
   const previous = liveWrites.get(convKey) || Promise.resolve();
@@ -40,6 +41,9 @@ export default {
 	},
 	methods: {
 		init() {
+			offlineSync = undefined;
+			this.privateMessagesBuffer = [];
+			this.groupMessagesBuffer = [];
 			this.reconnecting = false;
 			this.isExit = false;
 			// 加载数据
@@ -109,44 +113,73 @@ export default {
 			chatStore.clear();
 			userStore.clear();
 		},
-		pullOfflineMessage() {
-			let t1 = new Date().getTime();
+		async pullOfflineMessage(refresh = false) {
+			// 一次只合并一轮。再次重连时先完成在途写入，再从已提交的位置补拉。
+			if (offlineSync) {
+				offlineSync.again = true;
+				return;
+			}
+			const sync = { again: false };
+			offlineSync = sync;
+			const active = () => !this.isExit && offlineSync === sync;
 			chatStore.setLoading(true);
-			const promises = [];
-			const maxPrivateMessageId = chatStore.findMaxMessageId(this.$enums.CONVERSATION_TYPE.PRIVATE);
-			const maxGroupMessageId = chatStore.findMaxMessageId(this.$enums.CONVERSATION_TYPE.GROUP);
-			promises.push(this.pullPrivateOfflineMessage(maxPrivateMessageId));
-			promises.push(this.pullGroupOfflineMessage(maxGroupMessageId));
-			Promise.all(promises).then(async (messages) => {
-				let t2 = new Date().getTime();
-				// 处理离线消息
-				await this.handlePrivateOfflineMessage(messages[0]);
-				await this.handleGroupOfflineMessage(messages[1]);
-				// 处理缓冲区收到的实时消息
-				for (const m of this.privateMessagesBuffer) {
-					await this.handlePrivateMessage(m);
-				}
-				for (const m of this.groupMessagesBuffer) {
-					await this.handleGroupMessage(m);
-				}
-				// 清空缓冲区
-				this.privateMessagesBuffer = [];
-				this.groupMessagesBuffer = [];
-				// 关闭加载离线标记
+			try {
+				if (liveWrites.size) await Promise.allSettled(liveWrites.values());
+				do {
+					if (!active()) return;
+					refresh = refresh || sync.again;
+					sync.again = false;
+					if (refresh) {
+						await Promise.all([friendStore.pullFriends(), groupStore.pullGroups()]);
+						if (!active()) return;
+						void friendStore.refreshOnline();
+					}
+					refresh = true;
+					// 群资料和会话并行初始化；沿用只在名称、头像变化时写库的更新方法。
+					for (const group of groupStore.groups) {
+						if (!active()) return;
+						await chatStore.updateFromGroup(group);
+					}
+					if (!active()) return;
+					const timeStamp = Date.now();
+					const maxPrivateMessageId = chatStore.findMaxMessageId(this.$enums.CONVERSATION_TYPE.PRIVATE);
+					const maxGroupMessageId = chatStore.findMaxMessageId(this.$enums.CONVERSATION_TYPE.GROUP);
+					const messages = await Promise.all([this.pullPrivateOfflineMessage(maxPrivateMessageId), this.pullGroupOfflineMessage(maxGroupMessageId)]);
+					if (!active()) return;
+					if (sync.again) continue;
+					const received = Date.now();
+					await this.handlePrivateOfflineMessage(messages[0] || []);
+					if (!active()) return;
+					await this.handleGroupOfflineMessage(messages[1] || []);
+					if (!active()) return;
+					// 只移除本批处理成功的前缀。等待另一类消息写入时，新到的消息留到下一批。
+					while (!sync.again && (this.privateMessagesBuffer.length || this.groupMessagesBuffer.length)) {
+						const privateCount = this.privateMessagesBuffer.length;
+						const groupCount = this.groupMessagesBuffer.length;
+						for (let i = 0; i < privateCount; i++) {
+							await this.handlePrivateMessage(this.privateMessagesBuffer[i]);
+							if (!active()) return;
+						}
+						this.privateMessagesBuffer.splice(0, privateCount);
+						for (let i = 0; i < groupCount; i++) {
+							await this.handleGroupMessage(this.groupMessagesBuffer[i]);
+							if (!active()) return;
+						}
+						this.groupMessagesBuffer.splice(0, groupCount);
+					}
+					const size = (messages[0]?.length || 0) + (messages[1]?.length || 0);
+					console.log('加载离线消息耗时:', received - timeStamp, '处理耗时:', Date.now() - received, ',消息数量:', size);
+				} while (sync.again);
 				chatStore.setLoading(false);
 				chatStore.syncReadPositions().catch((e) => console.warn('核对读取位置失败，保留本地未读', e));
-				// 打印耗时
-				let t3 = new Date().getTime();
-				let size = messages[0].length + messages[1].length;
-				console.log(`加载离线消息耗时:${t2 - t1},处理耗时:${t3 - t2},消息数量:${size}`)
-			}).catch((e) => {
-				console.log(e)
-				uni.showToast({
-					title: "拉取离线消息失败",
-					icon: "none"
-				})
+			} catch (e) {
+				if (!active()) return;
+				console.log(e);
+				uni.showToast({ title: '拉取离线消息失败', icon: 'none' });
 				this.exit();
-			})
+			} finally {
+				if (offlineSync === sync) offlineSync = undefined;
+			}
 		},
 		async handlePrivateOfflineMessage(messages) {
 			if (!messages || !messages.length) {
@@ -195,12 +228,14 @@ export default {
 					}
 					conversationMap.set(friendId, conversation);
 				}
-				// 会话时间
-				conversation.lastSendTime = m.sendTime;
-				conversation.optTime = m.sendTime;
 				// 记录会话最大消息id
 				conversation.maxMessageId = Math.max(conversation.maxMessageId, m.id);
 				conversation.maxSeqNo = Math.max(conversation.maxSeqNo, m.seqNo);
+				// 删除标记占用原序号，但不产生预览、未读和提醒。
+				if (m.deleted) continue;
+				// 会话时间
+				conversation.lastSendTime = m.sendTime;
+				conversation.optTime = m.sendTime;
 				// 会话未读加1
 				if (!m.selfSend && m.status != this.$enums.MESSAGE_STATUS.READED &&
 					m.status != this.$enums.MESSAGE_STATUS.RECALL && m.type != this.$enums.MESSAGE_TYPE.TIP_TEXT) {
@@ -286,12 +321,14 @@ export default {
 					}
 					conversationMap.set(groupId, conversation);
 				}
-				// 会话时间
-				conversation.lastSendTime = m.sendTime;
-				conversation.optTime = m.sendTime;
 				// 记录会话最大消息id
 				conversation.maxMessageId = Math.max(conversation.maxMessageId, m.id);
 				conversation.maxSeqNo = Math.max(conversation.maxSeqNo, m.seqNo);
+				// 删除标记占用原序号，但不产生预览、未读和提醒。
+				if (m.deleted) continue;
+				// 会话时间
+				conversation.lastSendTime = m.sendTime;
+				conversation.optTime = m.sendTime;
 				// 会话未读加1
 				if (!m.selfSend && m.status != this.$enums.MESSAGE_STATUS.READED &&
 					m.status != this.$enums.MESSAGE_STATUS.RECALL && m.type != this.$enums.MESSAGE_TYPE.TIP_TEXT) {
@@ -649,19 +686,7 @@ export default {
 		},
 		onReconnectWs() {
 			this.reconnecting = false;
-			// 增量同步好友和群聊
-			const promises = [];
-			promises.push(friendStore.pullFriends());
-			promises.push(groupStore.pullGroups());
-			Promise.all(promises).then(() => {
-				// 加载离线消息
-				this.pullOfflineMessage();
-				// 刷新好友在线状态
-				friendStore.refreshOnline();
-			}).catch((e) => {
-				console.log(e);
-				this.exit();
-			})
+			return this.pullOfflineMessage(true);
 		},
 		closeSplashscreen() {
 			// #ifdef APP-PLUS

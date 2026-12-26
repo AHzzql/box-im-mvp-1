@@ -19,7 +19,7 @@ const checkpoint = async (path) => {
 const changedFriends = await checkpoint('/friend/list');
 await add(a, c);
 assert.equal((await changedFriends()).length, 1);
-await c.request('/group/new', { userIds: [a.id] });
+const otherRoom = await c.request('/group/new', { userIds: [a.id] });
 const changedGroups = await checkpoint('/group/list');
 const room = await a.request('/group/new', { userIds: [b.id] });
 const groupId = room.id;
@@ -115,6 +115,8 @@ for (const type of [1, 2]) {
 }
 console.log('PASS 本地图片与文件上传、消息落库、按序号查询、下载字节一致');
 
+// 另一位群主的资料变更必须在重新打开会话之前就对成员可见。
+if (!reference) await send(c, { groupId: otherRoom.id }, '未改名时的群消息');
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome', headless: true });
 const clients = [];
 const errors = [];
@@ -224,6 +226,60 @@ async function persisted(client, check, label) {
   }
   assert.fail((client.phone ? '手机：' : '网页：') + label);
 }
+// 通过原菜单主动删除末条：点击确认后检查实际本地库，不修改页面或存储。
+async function deleteLatest(client) {
+  const {page,phone} = client;
+  const key = '1-' + b.id;
+  const device = phone ? '手机' : '网页';
+  const previous = await send(b, {recvId:a.id}, device + '可见前条');
+  await seen(client, previous.content);
+  const tail = await send(b, {recvId:a.id}, device + '主动删除末条');
+  await seen(client, tail.content);
+  const message = page.locator(phone ? '.chat-wrap' : '.im-chat-scroll').getByText(tail.content, {exact:true}).first();
+  if (phone) {
+    // 长按只弹菜单，不等同于输入或打开会话，前一条仍应保留未读。
+    await persisted(client,convs=>convs.some(v=>v.key===key && v.maxMessageId===tail.id && v.unreadCount===2),
+      '删除前应有两条未读');
+    // Chromium 触摸输入，保持按下直到原长按菜单出现。
+    await message.scrollIntoViewIfNeeded();
+    const menu = page.locator('.long-press-menu .menu-item.danger');
+    const session = await page.context().newCDPSession(page);
+    const hold = async () => {
+      const box = await message.boundingBox();
+      assert.ok(box);
+      await session.send('Input.dispatchTouchEvent', {type:'touchStart',
+        touchPoints:[{x:box.x + box.width/2, y:box.y + box.height/2}]});
+      try {
+        await menu.waitFor();
+      } finally {
+        await session.send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]});
+      }
+    };
+    try {
+      await hold();
+      await page.locator('.long-press-menu .menu-mask').tap({position:{x:20,y:80}});
+      await menu.waitFor({state:'hidden'});
+      await hold();
+      await menu.tap();
+    } finally {
+      await session.detach();
+    }
+    await page.locator('.popup-modal .btn-confirm').tap();
+  } else {
+    await message.hover();
+    await message.click({button:'right'});
+    await page.locator('.right-menu .menu-item').filter({hasText:'删除'}).click();
+    await page.locator('.el-message-box').getByText('确定', {exact:true}).click();
+  }
+  await message.waitFor({state:'hidden'});
+  await persisted(client, (convs,rows) =>
+    convs.some(v => v.key===key && v.maxMessageId===tail.id && v.maxSeqNo===tail.seqNo &&
+      v.lastContent.includes(previous.content) && v.unreadCount===(phone ? 1 : 0)) &&
+    rows.some(v => v.convKey===key && v.id===tail.id && v.deleted && v.content==='' && v.seqNo===tail.seqNo),
+    '主动删除后未保留序号或摘要未回到上一条');
+  console.log('PASS',device,'主动删除末条，原菜单、可见摘要、未读和本地序号一致');
+  return tail.id;
+}
 const position = (client, message, unread) => persisted(client, convs =>
   convs.some(conv => conv.key === '1-'+c.id && conv.ownReadId === message.id && conv.unreadCount === unread),
   '本人读取位置、未读条数未同步 ' + message.id + '/' + unread);
@@ -288,6 +344,12 @@ try {
     assert.equal(new Set(rows.map((r) => r.seqNo)).size, 3);
   }
   console.log('PASS 同账号双端、双向私聊、回推、双端本地库及消息去重');
+  if (!reference) {
+    const readTo = await deleteLatest(web);
+    await persisted(mobile,convs=>convs.some(v=>v.key==='1-'+b.id && v.ownReadId===readTo && !v.unreadCount),
+      '等待网页鼠标移入触发的读取确认同步到手机');
+    await deleteLatest(mobile);
+  }
   const update = await send(a, { groupId }, '继续讨论');
   await Promise.all(
     [web, mobile, peer].map(async (client) => {
@@ -330,6 +392,13 @@ try {
       if (client.phone) await send(c,{recvId:a.id},'确认范围外的未读');
     }
     const message = await send(b, { recvId: a.id }, '离线恢复' + Number(client.phone));
+    const newTitle = '同步资料' + Number(client.phone);
+    let removed;
+    if (!reference) {
+      await c.request('/group/modify', { id: otherRoom.id, name: newTitle }, 'PUT');
+      removed = await send(b, { recvId: a.id }, '删除后不应展示' + Number(client.phone));
+      await a.request('/message/private/deleteMessage', { chatId: b.id, messageIds: [removed.id] }, 'DELETE');
+    }
     const page = await context.newPage();
     const requests = [];
     clients.push({ ...client, page, paths: requests });
@@ -338,6 +407,14 @@ try {
     await page.locator('.chat-item').filter({ hasText: message.content }).first().waitFor({ timeout: 14000 });
     if (stale) {
       await position({...client,page},stale,Number(client.phone));
+      await page.locator('.chat-item').filter({hasText: newTitle}).first().waitFor({timeout: 14000});
+      await persisted({...client,page}, (convs, rows) =>
+        convs.some(v => v.key === '2-'+otherRoom.id && v.showName === newTitle) &&
+        convs.some(v => v.key === '1-'+b.id && v.maxMessageId === removed.id && v.lastContent.includes(message.content)) &&
+        rows.some(v => v.convKey === '1-'+b.id && v.id === removed.id && v.deleted),
+        '重启后群摘要、已删末条占位及前一条可见摘要');
+      assert.equal(await page.locator('.chat-item').filter({hasText:removed.content}).count(), 0);
+      console.log('PASS', client.phone ? '手机' : '网页', '成员不打开会话同步群名；删除末条保留游标和上一条可见摘要');
       assert.ok(requests.includes(root+'/api/message/read/positions'));
       console.log('PASS',client.phone?'手机恢复，保留边界之后的未读':'网页恢复，无新消息也能消除过时角标');
     }
