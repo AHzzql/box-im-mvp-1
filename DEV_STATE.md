@@ -153,6 +153,44 @@ docker compose ps
 
 **边界**：未将读取通知改成普通聊天消息或新增持久化投递。群进度仍以原 Redis 哈希为准，不承诺 Redis 丢失后从 MySQL 还原每位成员的进度；群进度、回执完成位、通知不是跨存储原子事务。原版大量离线按需加载时，未读数仍取决于已加载的记录，不表示已精确统计所有未拉取历史。新逻辑不能反推既往错误标已读的真实阅读情况。已构建原生端资源，未做真机和服务故障注入。
 
+## 双端同步、私聊增量和会话资料（11–13，仅 18085）
+
+沿用上节作者文档 07、08、10，逐项对照原版 `4bb4c0ff` 和阶段起点 `acb39229`。同步及资料修复在 `080b272e`，候选查询单列在 `c5800473`。本轮复用原发送队列、会话锁及发号、事务发件箱、推送去重、两类本地库和序号补页。没有增加表、索引、迁移、消息类型或协议字段。阶段号不是数据库脚本号。
+
+### 11 消息和本地同步进度
+
+- [电脑](im-web/src/stores/chat.ts)和[手机](im-uniapp/store/chatStore.js)收消息、已有发送占位拿到正式序号时，都用原 `saveConversationAndMessage` 同时写消息和会话，再发布内存变化。去掉手机收消息时提前单写会话的窗口。没有新序号的普通回执仍只更新消息。按会话依次处理这些本地写入、删除和读取确认，避免旧快照回写；不串行不同会话的网络请求。
+- [电脑重连](im-web/src/views/HomeView.vue)和[手机重连](im-uniapp/App.vue)在拉好友、群资料前开启缓冲，等在途实时写入结束后分别读取私聊、群聊进度。重连重叠时合并下一轮补拉，不并行写同一批。按本轮开始时的长度处理两组缓冲，新来的留到下一轮，排空再恢复直达。仍走 `receiveOnce` 和原离线批处理，不以全量拉取替代按需加载。
+- [时序用例](tests/read-client.mjs)：已有 5 条未读，第 6 条正入库，先后收到本人读至 5 和对方读至 6 的确认。修正前旧快照恢复成 6 条未读，修正后两端内存及本地记录均为 1 条，两个方向的进度分别为 5、6。[基线及重连](tests/core-baseline.mjs)覆盖交错收发、等待群消息时新到私聊、重叠重连和原队列。[SQLite 回滚](tests/mobile-sqlite.mjs)在消息写入时触发失败，收信、发送确认、删除占位均验证回滚和重试。原子性以 IndexedDB 和 SQLite 的本地事务为界，不扩展到网络、内存降级存储或跨设备事务。
+
+### 12 私聊增量查询：保留默认路径
+
+[私聊服务](im-platform/src/main/java/com/bx/implatform/service/impl/PrivateMessageServiceImpl.java)新增默认关闭的 `im.offline.private-upper-bound`。仅显式打开且 `minId > 0` 时，在同一条查询内取本人作为发送方、接收方在游标之后的两个最大主键，取较大者作扫描上界。原结果中每条消息必属至少一个方向，故不会被这个上界截掉；两侧为空则本来就没有结果。原 `id > minId`、含下界的 60 天、收发条件、倒序和 10,000 条限制全部保留，满页的低频末条补偿、删除过滤与送达回写不变。上界不是新游标，不解决跨会话主键分配与提交顺序差异。
+
+[复查脚本](tests/offline-plan.mjs)从服务源码提取候选条件。检查库按账号取末条和存在时的倒数第四条游标，同一快照逐项比较主键及顺序，本轮 **405 组一致**。选定有大量历史的低频账号，返回 3 条时 `EXPLAIN ANALYZE` 主键扫描输出 201,147 → 3 行，另有发送方索引读取 7 行。检查数据随联调累积，复测数值会变化。
+
+| 10 万条临时样本，均返回 3 条 | 原查询读取请求 → 候选 | 原查询耗时 → 候选（毫秒） |
+| --- | ---: | ---: |
+| 低频，游标 9,997 | 90,005 → 10,006 | 35.060 → 1.479 |
+| 发送历史较多，游标 79,997 | 20,005 → 30,006 | 15.483 → 4.498 |
+| 接近全表末尾，游标 99,997 | 5 → 9 | 0.648 → 0.702 |
+
+临时样本 17 组结果有序一致，包括时间边界、过期、空结果、双向和满页。两种查询交替各跑 6 次，表中为会话 `Handler_read*` 增量和计时中位数，含子查询及结果传输，不是磁盘读取量或客户端响应时间。低频样本主扫描 90,003 → 3，发送方子查询仍访问 10,000 项；只看主扫描会高估收益。活跃尾部样本读请求增加，**不默认切换，不新增索引**。
+
+### 13 群资料与删除后的会话状态
+
+- [群资料](im-platform/src/main/java/com/bx/implatform/service/impl/GroupServiceImpl.java)：群列表依赖本人所在的成员行版本，原修改群名只推进操作者版本，其他人按旧版本拉增量可能为空。复用修改事务、群行锁、群主校验、头像绑定和原版本号。群名、公告、头像或缩略图实际变化时，一次更新本群在群且版本更低或为空的成员行，仅改版本。代价随在群人数增长。未提交公告沿用旧值，空串清空。个人备注、免打扰等不扩大更新范围。登录、重连复用 `updateFromGroup`，只有会话名称或头像变更才写入；个人群备注优先。未另建广播通道或承诺立即推送给全体在线成员。
+- [群版本检查](tests/group-version.mjs)：三账号、两群，验证非群主不可改公共资料、跨群和已退群隔离、个人修改隔离、重复按同一最新版本拉取为空。双端重开后不点进会话即可看到新群名。
+- 离线删除记录保留原主键和序号，不计入摘要、排序时间、未读或提及。主动删除已确认的消息时，保留空正文占位，不把已删序号当缺口。重复删除不二次扣减；删除当前提及目标时清除定位提示。删除末条只在本地最近一页（最多 30 个序号）找上一条可见消息，页内没有则摘要为空，不自动下载更早的历史。未取得服务端序号的本地消息仍按 `localId` 删除。没有新增跨端删除推送或全历史提及统计。
+- [手机长按菜单](im-uniapp/components/long-press-menu/long-press-menu.vue)：与原版相同的组件在手机网页长按松手后，浏览器补发点击命中遮罩，删除菜单随即关闭。仅在网页菜单已显示时阻止这次触摸结束的默认行为，不改变原生菜单和删除接口。[双端回归](tests/dual.mjs)通过电脑右键、手机长按后点遮罩关闭再长按确认删除，验证两端本地库占位、摘要、序号。电脑鼠标移入触发原读取确认，手机本轮两条未读删除末条后保留一条。
+
+### 检查环境与回退
+
+- 只在 `boxim-mvp-1-check` 操作。初次试开候选查询时，临时配置整体替换 `SPRING_APPLICATION_JSON` 使推送和业务服务的令牌配置不同，导致 `read-progress` 连接后断开。已恢复原配置，改用[独立属性](deploy/compose.check.yaml)，复核两服务配置相同。私聊双向、并发与旧上报、群 14 条回执以及两端实际推送通过。未降低鉴权要求。
+- 两种查询配置均跑过联调，启用时可观察到对应语句计数增加，恢复默认后单独运行双端大样本时计数不变。私聊和群聊各取最近 10,000 条及低频会话 1 条，双端进入会话后再按需补前条。并发重试、事务回滚、私群队列确认与附件下载回归通过。已构建电脑端、手机网页和原生资源；手机操作验证为真实浏览器触摸输入和本地库检查，不是系统真机安装。
+- 使用下文 `mqck` 定义和本轮检查镜像，临时设置 `$env:BOXIM_PRIVATE_OFFLINE_UPPER_BOUND='true'`，执行 `mqck up -d --no-deps --no-build --wait --wait-timeout 180 im-platform web` 后运行双端联调。回退设为 `'false'` 再执行同一命令，当前已关闭。不要在统计业务调用时同时跑查询对照脚本，其直接查询也会计入统计。
+- 整轮代码回退可在同一检查环境停写后用 `acb39229` 重新构建并部署业务端与双端，不回退 05–10，不清表、清缓存或删卷。历史中已经提升的群版本及已提交的本地删除标记仍然有效。本轮不补写既往缺失的群版本，不迁移 18084，也不改 18082、18083。
+
 ## RabbitMQ 私群推送与结果回传
 
 **部署边界**：`ae001e75` 引入发送事务，`96cdcde5` 增加真实事务检查，`8e83ab8d` 接通私群推送与回传。18084 实例仍运行改动前的程序和原数据库。下方检查使用独立项目、镜像、网络及四个数据卷，不导入任何存量账号、文件或消息。
@@ -235,6 +273,7 @@ mq ps
 
 ```powershell
 node tests/core-baseline.mjs
+node tests/read-client.mjs
 node tests/mobile-sqlite.mjs
 $env:BOXIM_AMQP_PORT='15675'
 $env:BOXIM_MANAGEMENT_PORT='25675'
@@ -248,6 +287,7 @@ node tests/directory-plan.mjs --fixtures
 node tests/message-plan.mjs --fixtures
 node tests/deletion-plan.mjs --fixtures
 node tests/outbox-plan.mjs --fixtures
+node tests/offline-plan.mjs --fixtures --isolated
 mqck run --rm --no-deps -T transaction-check
 node tests/system.mjs --fixtures --isolated
 Start-Sleep 6
@@ -256,6 +296,8 @@ Start-Sleep 6
 node tests/send.mjs --fixtures --isolated
 node tests/outbox-lifecycle.mjs --fixtures --isolated
 node tests/history.mjs --fixtures --isolated
+node tests/read-progress.mjs --fixtures --isolated
+node tests/group-version.mjs --fixtures --isolated
 node tests/media.mjs --fixtures --isolated
 node tests/dual.mjs --fixtures --isolated --large
 node tests/media-audit.mjs --fixtures --isolated
