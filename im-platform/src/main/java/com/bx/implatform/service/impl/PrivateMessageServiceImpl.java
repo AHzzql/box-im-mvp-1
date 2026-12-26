@@ -46,6 +46,7 @@ import org.apache.commons.lang3.time.DateUtils;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.aop.framework.AopContext;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -70,6 +71,9 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
     private final SensitiveFilterUtil sensitiveFilterUtil;
     private final RedisTemplate<String, Object> redisTemplate;
     private final RedissonClient redissonClient;
+
+    @Value("${im.offline.private-upper-bound:false}")
+    private boolean privateOfflineUpperBound;
 
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     @Override
@@ -169,6 +173,14 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         // 与历史查询使用相同的离线时间窗口
         Date minDate = DateUtils.addDays(new Date(), Math.toIntExact(-Constant.MAX_OFFLINE_MESSAGE_DAYS));
         wrapper.gt(PrivateMessage::getId, minId);
+        // 低频会话可跳过尾部无关消息。上界与主查询共用快照，不作为新的同步进度。
+        if (privateOfflineUpperBound && minId > 0) {
+            wrapper.apply("""
+                    id <= GREATEST(
+                        IFNULL((SELECT MAX(id) FROM im_private_message WHERE recv_id = {0} AND id > {1}), 0),
+                        IFNULL((SELECT MAX(id) FROM im_private_message WHERE send_id = {0} AND id > {1}), 0))
+                    """, session.getUserId(), minId);
+        }
         wrapper.ge(PrivateMessage::getSendTime, minDate);
         wrapper.and(wp -> wp.eq(PrivateMessage::getSendId, session.getUserId()).or()
                 .eq(PrivateMessage::getRecvId, session.getUserId()));

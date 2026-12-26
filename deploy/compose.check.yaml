@@ -36,6 +36,8 @@ services:
     environment:
       LOGGING_CONFIG: file:/check/logback.xml
       STORAGE_DOMAIN: http://127.0.0.1:18085
+      # 单独注入查询开关，不覆盖主配置中两服务共用的令牌设置。
+      im.offline.private-upper-bound: "${BOXIM_PRIVATE_OFFLINE_UPPER_BOUND:-false}"
   im-server:
     volumes: [*check-logging]
     environment:
