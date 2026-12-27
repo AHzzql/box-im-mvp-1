@@ -45,13 +45,20 @@ for (const [kind, original, chatId, mine, theirs] of [
     const synced = await offline(user, kind, original.id - 1);
     assert.equal(synced.find(m => m.id === original.id).deleted, expected);
   }
+  // 同一用户分两次删除，第二批同时包含旧标记和新消息。
+  const more = await send(a, kind === 'private' ? { recvId: b.id } : { groupId }, '追加删除');
+  await a.request(base + '/deleteMessage', { chatId, messageIds: [original.id, more.id] }, 'DELETE');
+  const markers = () => sql(`SELECT message_id,delete_type FROM im_message_deletion
+    WHERE user_id=${a.id} AND chat_type=${kind === 'private' ? 1 : 2} AND chat_id=${chatId} ORDER BY message_id`);
+  assert.equal(markers(), `${original.id}\t1\n${more.id}\t1`);
   await a.request(base + '/deleteChat', { chatId }, 'DELETE');
+  assert.equal(markers(), `${more.id}\t2`);
   const next = await send(b, kind === 'private' ? { recvId: a.id } : { groupId }, '清空会话之后');
   const range = { minSeqNo: original.seqNo, maxSeqNo: next.seqNo };
   assert.deepEqual((await history(a, kind, mine, range)).map(m => m.id), [next.id]);
   assert.deepEqual((await offline(a, kind, 0)).map(m => m.id), [next.id]);
   assert.equal((await history(b, kind, theirs, filter))[0].id, original.id);
-  console.log('PASS', kind, '单条删除、清空后新消息、对方可见性在历史与离线查询中一致');
+  console.log('PASS', kind, '单条和重叠批次删除、清空后新消息、对方可见性在历史与离线查询中一致');
 }
 
 // 新导入的会话没有 Redis 末条记录。低频群的第一条早于 a 入群时间。

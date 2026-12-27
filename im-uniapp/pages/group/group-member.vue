@@ -30,7 +30,6 @@ export default {
 	data() {
 		return {
 			userStore,
-			isModify: false,
 			searchText: "",
 			group: {},
 			members: []
@@ -57,15 +56,9 @@ export default {
 			}).then((members) => {
 				this.members = members;
 			})
-		},
-		isSelf(userId) {
-			return userStore.userInfo.id == userId
 		}
 	},
 	computed: {
-		isOwner() {
-			return userStore.userInfo.id == this.group.ownerId;
-		},
 		showMembers() {
 			return this.members.filter(m => !m.quit && m.showNickName.includes(this.searchText))
 		}
@@ -73,14 +66,6 @@ export default {
 	onLoad(options) {
 		this.loadGroupInfo(options.id);
 		this.loadGroupMembers(options.id);
-	},
-	onUnload() {
-		if (this.isModify) {
-			// 刷新页面
-			let pages = getCurrentPages();
-			let prevPage = pages[pages.length - 2];
-			prevPage.$vm.loadGroupMembers();
-		}
 	}
 }
 </script>

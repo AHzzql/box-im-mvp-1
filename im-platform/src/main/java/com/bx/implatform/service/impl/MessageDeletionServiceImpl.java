@@ -36,27 +36,13 @@ public class MessageDeletionServiceImpl extends ServiceImpl<MessageDeletionMappe
     @CacheEvict(key = "#userId+':'+#chatType+':'+#chatId")
     @Override
     public void deleteByMessage(Long userId, Integer chatType, Long chatId, List<Long> messageIds) {
-        // 过滤已经删除的消息
-        LambdaQueryWrapper<MessageDeletion> wrapper = Wrappers.lambdaQuery();
-        wrapper.eq(MessageDeletion::getUserId, userId);
-        wrapper.eq(MessageDeletion::getChatId, chatId);
-        wrapper.eq(MessageDeletion::getChatType, chatType);
-        wrapper.in(MessageDeletion::getMessageId, messageIds);
-        wrapper.select(MessageDeletion::getMessageId);
-        List<MessageDeletion> deletions = this.list(wrapper);
-        List<Long> existIds = deletions.stream().map(MessageDeletion::getMessageId).collect(Collectors.toList());
-        // 存储删除记录
-        List<MessageDeletion> newDeletions =
-            messageIds.stream().filter(id -> existIds.stream().noneMatch(existId -> id.equals(existId))).map(id -> {
-                MessageDeletion deletion = new MessageDeletion();
-                deletion.setMessageId(id);
-                deletion.setDeleteType(DeleteType.BY_MESSAGE.getCode());
-                deletion.setChatType(chatType);
-                deletion.setChatId(chatId);
-                deletion.setUserId(userId);
-                deletion.setDeleteTime(new Date());
-                return deletion;
-            }).collect(Collectors.toList());
+        List<MessageDeletion> existing = this.list(chatScope(userId, chatType, chatId)
+            .in(MessageDeletion::getMessageId, messageIds)
+            .select(MessageDeletion::getMessageId));
+        List<MessageDeletion> newDeletions = messageIds.stream()
+            .filter(id -> existing.stream().noneMatch(row -> id.equals(row.getMessageId())))
+            .map(id -> newDeletion(userId, chatType, chatId, id, DeleteType.BY_MESSAGE))
+            .collect(Collectors.toList());
         this.saveBatch(newDeletions);
     }
 
@@ -64,22 +50,27 @@ public class MessageDeletionServiceImpl extends ServiceImpl<MessageDeletionMappe
     @Transactional
     @Override
     public void deleteByChat(Long userId, Integer chatType, Long chatId, Long maxMessageId) {
-        // 清理该会话之前删除的消息记录(整个会话都删了，之前的删除记录没作用了)
-        LambdaQueryWrapper<MessageDeletion> wrapper = Wrappers.lambdaQuery();
-        wrapper.eq(MessageDeletion::getUserId, userId);
-        wrapper.eq(MessageDeletion::getChatId, chatId);
-        wrapper.eq(MessageDeletion::getChatType, chatType);
-        wrapper.le(MessageDeletion::getMessageId, maxMessageId);
-        this.remove(wrapper);
-        // 存储新删除记录
+        // 会话删除标记覆盖该位置及以前的单条删除记录。
+        this.remove(chatScope(userId, chatType, chatId).le(MessageDeletion::getMessageId, maxMessageId));
+        this.save(newDeletion(userId, chatType, chatId, maxMessageId, DeleteType.BY_CHAT));
+    }
+
+    private LambdaQueryWrapper<MessageDeletion> chatScope(Long userId, Integer chatType, Long chatId) {
+        return Wrappers.<MessageDeletion>lambdaQuery()
+            .eq(MessageDeletion::getUserId, userId)
+            .eq(MessageDeletion::getChatType, chatType)
+            .eq(MessageDeletion::getChatId, chatId);
+    }
+
+    private MessageDeletion newDeletion(Long userId, Integer chatType, Long chatId, Long messageId, DeleteType type) {
         MessageDeletion deletion = new MessageDeletion();
-        deletion.setMessageId(maxMessageId);
-        deletion.setDeleteType(DeleteType.BY_CHAT.getCode());
+        deletion.setUserId(userId);
         deletion.setChatType(chatType);
         deletion.setChatId(chatId);
-        deletion.setUserId(userId);
+        deletion.setMessageId(messageId);
+        deletion.setDeleteType(type.getCode());
         deletion.setDeleteTime(new Date());
-        this.save(deletion);
+        return deletion;
     }
 
     @Override
@@ -96,11 +87,6 @@ public class MessageDeletionServiceImpl extends ServiceImpl<MessageDeletionMappe
     @Cacheable(key = "#userId+':'+#chatType+':'+#chatId")
     public List<MessageDeletion> findByChatIdAndType(Long userId, Integer chatType, Long chatId) {
         Date minDate = DateUtils.addDays(new Date(), Math.toIntExact(-Constant.MAX_OFFLINE_MESSAGE_DAYS));
-        LambdaQueryWrapper<MessageDeletion> wrapper = Wrappers.lambdaQuery();
-        wrapper.eq(MessageDeletion::getUserId, userId);
-        wrapper.eq(MessageDeletion::getChatType, chatType);
-        wrapper.eq(MessageDeletion::getChatId, chatId);
-        wrapper.ge(MessageDeletion::getDeleteTime, minDate);
-        return this.list(wrapper);
+        return this.list(chatScope(userId, chatType, chatId).ge(MessageDeletion::getDeleteTime, minDate));
     }
 }
