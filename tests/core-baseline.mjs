@@ -13,11 +13,21 @@ const app = 'im-uniapp/';
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).replaceAll('\r\n', '\n');
 const read = (path) => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
 const upstream = (path) => git('show', baseline + ':' + path);
+// 统一建表文件直接定义最终结构。核对原版表和字段，约束由 integrity.mjs 核对。
+const schemaPath = 'db/im-platform.sql';
+const tables = text => new Map([...text.matchAll(/^create table `(\w+)`\s*\(([\s\S]*?)^\) engine/gim)]
+  .map(([, table, body]) => [table, [...body.matchAll(/^ +`(\w+)`/gm)].map(m => m[1])]));
+const originalTables = tables(upstream(schemaPath));
+const currentTables = tables(read(schemaPath));
+assert.equal(originalTables.size, 9);
+assert.equal(currentTables.size, 12);
+for (const [table, columns] of originalTables) {
+  assert.deepEqual(currentTables.get(table)?.slice(0, columns.length), columns, table);
+}
 const paths = [
   'im-client',
   'im-server',
   'im-common',
-  'db/im-platform.sql',
   ...[
     'listener',
     'service/impl/GroupMemberServiceImpl.java',

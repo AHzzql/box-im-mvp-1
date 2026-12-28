@@ -55,21 +55,21 @@
 					<view class="chat-tools-list">
 						<view class="chat-tools-item">
 							<file-upload ref="fileUpload" :onBefore="onUploadFileBefore" :onSuccess="onUploadFileSuccess"
-								:onError="onUploadFileFail">
+								:onError="onUploadFail">
 								<view class="tool-icon iconfont icon-folder"></view>
 							</file-upload>
 							<view class="tool-name">文件</view>
 						</view>
 						<view class="chat-tools-item">
 							<image-upload :maxCount="9" sourceType="album" :onBefore="onUploadImageBefore"
-								:onSuccess="onUploadImageSuccess" :onError="onUploadImageFail">
+								:onSuccess="onUploadImageSuccess" :onError="onUploadFail">
 								<view class="tool-icon iconfont icon-picture"></view>
 							</image-upload>
 							<view class="tool-name">相册</view>
 						</view>
 						<view class="chat-tools-item">
 							<image-upload sourceType="camera" :onBefore="onUploadImageBefore" :onSuccess="onUploadImageSuccess"
-								:onError="onUploadImageFail">
+								:onError="onUploadFail">
 								<view class="tool-icon iconfont icon-camera"></view>
 							</image-upload>
 							<view class="tool-name">拍摄</view>
@@ -149,9 +149,6 @@ export default {
 		openAtBox() {
 			this.$refs.atBox.init(this.atUserIds);
 			this.$refs.atBox.open();
-		},
-		clearAtUsers() {
-			this.atUserIds = [];
 		},
 		onAtComplete(atUserIds) {
 			this.atUserIds = atUserIds;
@@ -355,7 +352,7 @@ export default {
 			message.content = JSON.stringify(res.data);
 			await this.processSendMessage(file.conversation, message, file.localMessage);
 		},
-		async onUploadImageFail(file, err) {
+		async onUploadFail(file) {
 			const localMessage = JSON.parse(JSON.stringify(file.localMessage));
 			localMessage.status = this.$enums.MESSAGE_STATUS.FAILED;
 			await chatStore.updateMessage(this.conversation.key, localMessage);
@@ -394,11 +391,6 @@ export default {
 			const message = file.message;
 			message.content = JSON.stringify(data);
 			await this.processSendMessage(file.conversation, message, file.localMessage);
-		},
-		async onUploadFileFail(file, res) {
-			const localMessage = JSON.parse(JSON.stringify(file.localMessage));
-			localMessage.status = this.$enums.MESSAGE_STATUS.FAILED;
-			await chatStore.updateMessage(this.conversation.key, localMessage);
 		},
 		async onResendMessage(message) {
 			if (message.type != this.$enums.MESSAGE_TYPE.TEXT) {
@@ -670,12 +662,6 @@ export default {
 			const userInfo = await this.$http({ url: `/user/find/${friendId}` });
 			this.userInfo = userInfo;
 			await this.updateFriendInfo();
-		},
-		rpxTopx(rpx) {
-			// rpx转换成px
-			const info = uni.getSystemInfoSync()
-			const px = info.windowWidth * rpx / 750;
-			return Math.floor(rpx);
 		},
 		async processSendMessage(conv, message, localMessage) {
 			// 发送

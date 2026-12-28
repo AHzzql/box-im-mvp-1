@@ -53,12 +53,12 @@
                       :file-types="['image/jpeg', 'image/png', 'image/jpg', 'image/webp', 'image/gif']"
                       @before="onImageBefore"
                       @success="onImageSuccess"
-                      @fail="onImageFail">
+                      @fail="onUploadFail">
                       <div class="icon iconfont icon-picture" />
                     </FileUpload>
                   </div>
                   <div title="发送文件">
-                    <FileUpload action="/file/upload" :max-size="10 * 1024 * 1024" @before="onFileBefore" @success="onFileSuccess" @fail="onFileFail">
+                    <FileUpload action="/file/upload" :max-size="10 * 1024 * 1024" @before="onFileBefore" @success="onFileSuccess" @fail="onUploadFail">
                       <div class="icon iconfont icon-floder" />
                     </FileUpload>
                   </div>
@@ -427,7 +427,7 @@ const onImageSuccess = async (data: Record<string, unknown>, file: UploadFile) =
   await processSendMessage(file.conversation, file.message, file.localMessage);
 };
 
-const onImageFail = async (_e: unknown, file: UploadFile) => {
+const onUploadFail = async (_e: unknown, file: UploadFile) => {
   if (!file.localMessage) {
     return;
   }
@@ -466,14 +466,6 @@ const onFileSuccess = async (uploadedUrl: string, file: UploadFile) => {
   await processSendMessage(file.conversation, file.message, file.localMessage);
 };
 
-const onFileFail = async (_e: unknown, file: UploadFile) => {
-  if (!file.localMessage) {
-    return;
-  }
-  file.localMessage.status = MESSAGE_STATUS.FAILED;
-  await chatStore.updateMessage(props.conversation.key, file.localMessage);
-};
-
 const sendFileMessage = async (file: File) => {
   const uploadFile = file as UploadFile;
   await onFileBefore(uploadFile);
@@ -488,7 +480,7 @@ const sendFileMessage = async (file: File) => {
     });
     await onFileSuccess(uploadedUrl, uploadFile);
   } catch (e) {
-    await onFileFail(e, uploadFile);
+    await onUploadFail(e, uploadFile);
   }
 };
 
@@ -521,7 +513,7 @@ const sendImageMessage = async (file: File) => {
     });
     await onImageSuccess(data, uploadFile);
   } catch (e) {
-    await onImageFail(e, uploadFile);
+    await onUploadFail(e, uploadFile);
   }
   nextTick(() => chatInputRef.value?.focus());
   await scrollToBottom();

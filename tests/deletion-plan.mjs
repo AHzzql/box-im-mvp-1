@@ -1,9 +1,9 @@
 // 用同一份迁移脚本和同一连接上的临时表对照，业务表只读。返回集合不能因索引改变。
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { sql } from './mysql.mjs';
 
-const change = readFileSync(new URL('../db/06-deletion-lookup.sql',import.meta.url),'utf8')
+const change = execFileSync('git', ['show', '5d384533:db/06-deletion-lookup.sql'], { encoding: 'utf8' })
   .replace('ALTER TABLE im_message_deletion','ALTER TABLE sample_deletions');
 assert.match(change, /ALTER TABLE sample_deletions\b/);
 assert.doesNotMatch(change, /\bim_message_deletion\b/, '对照迁移只允许指向临时表');

@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-默认访问 http://localhost:8080 ，接口代理到 `http://127.0.0.1:8888`。
+默认访问 http://localhost:8080 ，`/api` 请求代理到正式版网关 `http://127.0.0.1:18084`。
 
 ## 打包
 

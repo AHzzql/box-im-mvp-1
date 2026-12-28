@@ -13,7 +13,7 @@ const claim = s => scoped(s.match(/SELECT o\.id,[\s\S]*?FOR UPDATE SKIP LOCKED/)
 const previous = claim(execFileSync('git', ['show', '1f97f6f5:' + file], { encoding: 'utf8' }));
 const current = claim(readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
 assert.equal(current.replace('o.claimable=1', "o.status IN ('READY','RETRY')"), previous);
-const migration = scoped(readFileSync(new URL('../db/07-outbox-due.sql', import.meta.url), 'utf8'));
+const migration = scoped(execFileSync('git', ['show', '5d384533:db/07-outbox-due.sql'], { encoding: 'utf8' }));
 assert.ok(migration.includes('ALTER TABLE ' + table));
 const isolation = 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; ';
 const pick = q => Number(sql(isolation + 'START TRANSACTION; ' + q + '; ROLLBACK;').split('\t')[0]);

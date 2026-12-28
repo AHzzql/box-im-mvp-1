@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 
 assert.ok(process.argv.includes('--disposable'),'必须明确指定 --disposable');
 const docker = (args, input, env=process.env) => execFileSync('docker',args,{
   input, env, timeout:60000, maxBuffer:32*1024*1024, stdio:'pipe', windowsHide:true
 });
-const project = file=>readFileSync(new URL('../'+file,import.meta.url),'utf8');
+// 历史升级演练使用合并前同一提交的部署清单与脚本，当前部署只使用统一建表文件。
+const project = file => execFileSync('git', ['show', '5d384533:' + file], { encoding: 'utf8' });
 const files = [...project('compose.yaml').matchAll(/\.\/db\/([^:]+\.sql):\/docker-entrypoint-initdb.d\/(\d+)-/g)];
 assert.deepEqual(files.map(m=>Number(m[2])),[1,2,3,4,5,6,7,8,9,10]);
 const migration = n => project('db/'+files[n-1][1]);

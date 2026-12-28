@@ -1,6 +1,6 @@
 # 发件箱和发送请求的维护
 
-适用 MySQL 8.0.46、已顺序执行 01–08 的 `im_platform`。本目录不挂到初始化目录，没有定时清理。脚本使用当前数据库会话的参数。先确认实例、库和备份；下列 `SOURCE` 命令供从项目根目录启动的 MySQL 命令行客户端使用。图形化客户端可在**同一连接**设置变量后运行相应文件。
+适用 MySQL 8.0.46、使用[统一建表脚本](../im-platform.sql)初始化的 `im_platform`。本目录不挂到初始化目录，没有定时清理。脚本使用当前数据库会话的参数。先确认实例、库和备份；下列 `SOURCE` 命令供从项目根目录启动的 MySQL 命令行客户端使用。图形化客户端可在**同一连接**设置变量后运行相应文件。
 
 | 记录 | 生命周期 | 维护边界 |
 |---|---|---|
@@ -55,13 +55,13 @@ SOURCE db/maintenance/restore-outbox.sql
 
 ## 3. 结构回退
 
-停写，排空在途投递并停止投递进程，备份，再逐批还原。确认下列查询为 **0** 才能移除压缩列。无法还原时停止操作、保留原表和备份。只回退压缩功能时不需要回退 07。
+停写，排空在途投递并停止投递进程，备份，再逐批还原。确认下列查询为 **0** 才能移除压缩列。无法还原时停止操作、保留原表和备份。只回退压缩功能时保留领取索引。
 
 ```sql
 SELECT COUNT(*) FROM im_message_outbox WHERE payload IS NULL OR packed_payload IS NOT NULL;
 ```
 
-先退 08：
+移除压缩列前须先还原所有快照。
 
 ```sql
 ALTER TABLE im_message_outbox
@@ -70,7 +70,7 @@ ALTER TABLE im_message_outbox
     DROP COLUMN packed_payload;
 ```
 
-退 07 时必须同步切回使用原领取条件的后端（`1f97f6f5`），再恢复服务：
+回退领取索引时必须同步切回使用原领取条件的后端（`1f97f6f5`），再恢复服务：
 
 ```sql
 ALTER TABLE im_message_outbox

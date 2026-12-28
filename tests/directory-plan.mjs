@@ -1,8 +1,8 @@
 // 仅创建连接级临时表；从 4bb4c0ff 的建表文件提取原始索引，重跑不依赖业务库中的样本量。
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { sql } from './mysql.mjs';
-const schema = readFileSync(new URL('../db/im-platform.sql', import.meta.url), 'utf8');
+const schema = execFileSync('git', ['show', '4bb4c0ff:db/im-platform.sql'], { encoding: 'utf8' });
 function probe(name) {
   const table = 'im_' + name;
   const start = schema.indexOf('create table `' + table + '`');

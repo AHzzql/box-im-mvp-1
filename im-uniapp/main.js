@@ -26,9 +26,6 @@ window.hljs = hljs;
 // 以下组件用于兼容部分手机聊天边框无法输入的问题
 window.Quill = Quill;
 window.ImageResize = { default: ImageResize };
-// 调试器
-// import VConsole from 'vconsole'
-// new VConsole();
 // #endif
 export function createApp() {
 	const app = createSSRApp(App)
